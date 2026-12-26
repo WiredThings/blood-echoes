@@ -142,6 +142,7 @@ public:
       CodeMapFD.reset();
     }
     BufferOffset = 0;
+    RecordedBlocks = 0;
     KnownFileIds.clear();
   }
 
@@ -171,6 +172,7 @@ private:
   std::shared_mutex Mutex;
   fextl::vector<std::byte> Buffer;
   std::atomic<size_t> BufferOffset {0};
+  std::atomic<size_t> RecordedBlocks {0};
 
   fextl::set<CodeMapFileId> KnownFileIds;
 

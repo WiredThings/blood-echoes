@@ -1,0 +1,333 @@
+"""Per-required-recipe scheduling after actual native verification.
+
+Never fabricates a worker result or changes a native key. Reused recipes are
+reported separately; final runtime source/function/descriptor admission remains.
+The queue commits a candidate only after its real library-environment check.
+"""
+from pathlib import Path
+import hashlib,json,os,re,sqlite3,stat,uuid
+from game_pso_owned_audit import checked_bytes
+from game_pso_progress_identity import input_identity
+from resource_parse_products import Products,identity as metadata_identity,MAX_ROW
+from local_metal_builder import Refused as LocalRefused,Stopped as LocalStopped
+
+HEX=re.compile(r'[0-9a-f]{64}')
+MAX_FILE=128*1024*1024
+MAX_TOTAL=256*1024*1024
+MAX_FILES=128
+# These readers are used by validate_packet/require_geometry/verify_receipt.
+# Source discovery and the module producer are not replayed for this proof.
+GEOMETRY_PROTOCOLS=('game_pso_geometry_adapter.py','complete_geometry_psos.py',
+    'complete_pipeline_inputs.py','game_module_inputs.py','game_pso_candidates.py',
+    'decode_shader_cache.py')
+# Reviewed predecessor readers with the SAME full recipe/native-file admission.
+# Only metadata pin publication and exact-key storage access change here. Other
+# producer/ABI/tool/environment/source protocols must still match individually.
+COMPATIBLE_READERS=(dict(recipe_preparation_schedule='77566c4e94b9f1cd7e3f43c5a0fcb296e20eeb5d67950c917801814e322199cc'),)
+
+# The native result predicates were moved BYTE-FOR-BYTE from these reviewed
+# queues to game_pso_admission.py. Only these predecessor contracts can cross
+# that boundary, after all original file/input/environment checks below. The
+# entire queue remains a full-batch dependency. Future queue-only edits no
+# longer invalidate independently committed native recipe proofs.
+SEPARATED_ADMISSION_SHA='899ff696600127b6e5c6823f95bcea7026c11e9801e6b7e9f3e607dbb174c2a6'
+SEPARATED_DOMAINS_SHA='f777c55f6cc58405d42743574bc4b6bfcf0a6de4f64cf5a5d0f6b4d05e8584e9'
+PREVIOUS_DOMAINS_SHA='e578b51f84bd35af8f3f664f090c6855835fc4499103a59e9d669cd0568a9ac1'
+PREVIOUS_RECIPE_READERS=('4d686a4f7fee2b5b26eec6dbc22d4efaa6b52f24b05f0fb246de7cf2ca93f51f',
+    '77566c4e94b9f1cd7e3f43c5a0fcb296e20eeb5d67950c917801814e322199cc')
+PREVIOUS_RECIPE_QUEUES=('6d58963cd80a7924e6e45f08080a82b4332fcb022337881f5d738448a81651a3',
+    '9bf8b5de81495e5da1059f7914e6e7c6787d959bed308d5fd36c7eee8fd2e5ad')
+
+def reviewed_recipe_predecessors(code):
+    from compilation_domains import PSO_RECIPE_PROTOCOLS
+    if not isinstance(code,dict)or set(code)!={'schema','kind','files'}or type(code.get('schema'))is not int or code['schema']!=2 or code.get('kind')!='per-recipe-input-protocols':return []
+    files=code['files']
+    if not isinstance(files,dict)or set(files)!=PSO_RECIPE_PROTOCOLS:return []
+    result=[{**code,'files':{**files,**{name+'.py':sha for name,sha in reader.items()}}}for reader in COMPATIBLE_READERS]
+    if files.get('game_pso_admission.py')!=SEPARATED_ADMISSION_SHA or files.get('compilation_domains.py')!=SEPARATED_DOMAINS_SHA:return result
+    for queue in PREVIOUS_RECIPE_QUEUES:
+        for reader in PREVIOUS_RECIPE_READERS:
+            old={name:sha for name,sha in files.items()if name!='game_pso_admission.py'}
+            old.update({'game_pso_queue.py':queue,'compilation_domains.py':PREVIOUS_DOMAINS_SHA,'recipe_preparation_schedule.py':reader})
+            result.append({**code,'files':old})
+    return result
+
+def need(v,m):
+    if not v:raise ValueError(m)
+
+def directory(path):
+    path = Path(path).absolute()
+    info = path.lstat()
+    need(path == path.resolve(strict=True) and stat.S_ISDIR(info.st_mode)
+         and info.st_uid == os.getuid(), 'owned canonical preparation directory')
+    return path
+
+def file_sha(path, check=lambda: None):
+    path = Path(path).absolute()
+    need(path == path.resolve(strict=True), 'linked source or metadata refused')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as stream:
+        before = os.fstat(stream.fileno())
+        need(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid(), 'owned regular source required')
+        value = hashlib.sha256()
+        for piece in iter(lambda: stream.read(1024 * 1024), b''):
+            check()
+            value.update(piece)
+        after = os.fstat(stream.fileno())
+    stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    need(stamp(before) == stamp(after), 'source changed during preparation hash')
+    return value.hexdigest(), before.st_size
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+def pin(path):
+    p=Path(path).absolute();need(p==p.resolve(strict=True),'canonical recipe dependency')
+    s=p.lstat();need(stat.S_ISREG(s.st_mode)and s.st_uid==os.getuid()and s.st_nlink==1
+        and not(s.st_mode&0o022)and 0<s.st_size<=MAX_FILE,'owned bounded recipe dependency')
+    return [s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns]
+
+class Recipes:
+    def __init__(self,*,context,environment,gpu,artifact,progress,code_identity,check,layout=None):
+        self.gpu=directory(gpu);self.artifact=directory(artifact);self.check=check
+        self.layout=layout;self.geometry_code=None
+        self.local={k:v for k,v in environment.items()if k.startswith('BB_MTL_LOCAL_AOT_')}
+        from quick_restart_preparation import local_selection
+        cohort=self.local.get('BB_MTL_LOCAL_AOT_COHORT','')
+        need(local_selection(self.local,self.gpu,cohort)is not None,'verified current local selection required')
+        self.root=directory(self.local['BB_MTL_LOCAL_AOT_ROOT']);self.cohort=cohort;self.build=self.local['BB_MTL_LOCAL_AOT_BUILD_ID']
+        self.requests=directory(self.root/cohort/'requests');self.libraries=directory(self.root/cohort/'artifacts'/self.build)
+        need(self.artifact.is_relative_to(self.gpu/'cache'),'selected native artifact scope')
+        self.scope=dict(schema=1,context=context,local=self.local,code=code_identity)
+        self.store=Products(directory(progress)/'required-recipe-schedules',digest(code_identity))
+        self.session=uuid.uuid4().hex;self.memo={};self.stats=dict(reused=0,published=0,misses=0,refused=0,refreshed=0,compatible_reused=0)
+        self.refusal_reasons={}
+
+    def refused(self,error):
+        self.stats['refused']+=1
+        # Startup-only bounded explanation; never instrument a game draw or
+        # silently turn a proof-publication error into a successful reuse.
+        reason=str(error)[:160]
+        if reason in self.refusal_reasons or len(self.refusal_reasons)<8:
+            self.refusal_reasons[reason]=self.refusal_reasons.get(reason,0)+1
+
+    def input_cache(self,raw):
+        cache=directory(raw)
+        if cache.is_relative_to(self.gpu/'cache'):return cache
+        root=self.gpu/'automatic-game-inputs'
+        need(cache.is_relative_to(root),'recipe cache outside selected GPU')
+        parts=cache.relative_to(root).parts
+        # The original static-variant producer writes complete native Profile,
+        # key, metadata and SPIR-V here. Accept that precise input role, never
+        # source snapshots, arbitrary work directories or another GPU root.
+        need(len(parts)==3 and HEX.fullmatch(parts[0])and
+            re.fullmatch(r'static-variant-[0-9a-f]{64}-[0-9a-f]{12}',parts[1])and
+            parts[2]=='pipeline-cache','original static-variant cache role required')
+        return cache
+
+    def geometry_scope(self,unit):
+        if 'owned_geometry_pso'not in unit:return None
+        need(self.layout is not None,'current canonical geometry layout required')
+        adapter=unit['owned_geometry_pso']
+        need(type(adapter['schema'])is int and adapter['schema']==1 and
+            adapter['input_identity_sha256']==digest(input_identity(unit)),'same indexed geometry input identity')
+        root=directory(adapter['cache_root']);auto=self.gpu/'automatic-game-inputs'
+        need(root.parent==auto and HEX.fullmatch(root.name),'selected geometry generation required')
+        ref=adapter['packet'];path=Path(ref['path']);base=directory(path.parent)
+        need(base.parent==root and re.fullmatch(r'recipe-[0-9a-f]{64}',base.name)and
+            path.name==ref['name']=='packet.json','original owned geometry packet role required')
+        return base
+
+    def geometry_protocol(self):
+        if self.geometry_code is None:
+            values={}
+            for name in GEOMETRY_PROTOCOLS:
+                self.check();raw,_=checked_bytes(Path(__file__).parent/name,limit=4*1024*1024,code_owners=(0,os.getuid()))
+                values[name]=hashlib.sha256(raw).hexdigest()
+            self.geometry_code=dict(schema=1,kind='owned-geometry-packet-readers',files=values)
+        return self.geometry_code
+
+    def file_scope(self,path,cache,geometry):
+        return(path.is_relative_to(self.gpu/'cache')or path.is_relative_to(self.requests)or
+               path.is_relative_to(self.libraries)or(cache is not None and path.is_relative_to(cache))or
+               (geometry is not None and path.parent==geometry))
+
+    def inputs(self,unit,*,candidate=False):
+        need(unit.get('record_type')=='offline-pso-input','original recipe protocol')
+        identity=input_identity(unit)
+        self.input_cache(identity['cache'])
+        policy=unit['execution_policy']
+        need(policy['runtime_cache_import_allowed']is False and policy['actual_final_read_admission']['allowed']is False
+            and policy['candidate_preparation']['policy_eligible']is True
+            and unit['source_provenance']['enabled']is False and unit['profile']['compiler_compatibility_proof']is False,'original native candidate policy required')
+        value=dict(kind='verified-required-recipe-schedule-v1',scope=self.scope,unit=unit)
+        if self.geometry_scope(unit) is not None:
+            value.update(kind='verified-owned-geometry-recipe-schedule-v1',geometry_protocol=self.geometry_protocol())
+        if candidate:value['uncommitted_session']=self.session
+        return value
+
+    def proof_file(self,path,expected=None,size=None,*,cache=None,geometry=None):
+        self.check();p=Path(path);before=pin(p)
+        need(self.file_scope(p,cache,geometry),'recipe dependency scope')
+        old=self.memo.get(str(p))
+        if old is not None and old['pin']==before:row=old
+        else:
+            sha,n=file_sha(p,self.check);need(pin(p)==before and n==before[6],'recipe dependency changed during proof')
+            row=dict(path=str(p),pin=before,sha256=sha,bytes=n)
+            # Bounded invocation-only hash memo; no game-time residency/cache cap.
+            if len(self.memo)<8192:self.memo[str(p)]=row
+        need(expected is None or row['sha256']==expected,'recipe dependency digest mismatch')
+        need(size is None or row['bytes']==size,'recipe dependency size mismatch')
+        return row
+
+    def current_files(self,files,*,cache=None,geometry=None,refresh=False):
+        need(isinstance(files,list)and 0<len(files)<=MAX_FILES,'recipe proof file count')
+        total=0;seen=set();renewed={}
+        for row in files:
+            need(set(row)=={'path','pin','sha256','bytes'}and isinstance(row['sha256'],str)and HEX.fullmatch(row['sha256']),'complete recipe file proof')
+            p=Path(row['path']);need(self.file_scope(p,cache,geometry),'recipe proof scope')
+            need(type(row['bytes'])is int and 0<row['bytes']<=MAX_FILE and isinstance(row['pin'],list)and len(row['pin'])==9
+                and all(type(v)is int for v in row['pin'])and row['pin'][6]==row['bytes'],'recipe proof bounds')
+            need(row['path']not in seen,'duplicate recipe dependency');seen.add(row['path'])
+            total+=row['bytes'];need(total<=MAX_TOTAL,'recipe dependency byte budget')
+            # Matching mutation-sensitive metadata reuses the prior real byte
+            # proof; a changed leaf must match its exact original bytes again.
+            if pin(row['path'])!=row['pin']:
+                current=self.proof_file(row['path'],row['sha256'],row['bytes'],cache=cache,geometry=geometry)
+                if refresh:renewed[row['path']]=current
+        if refresh and renewed:
+            # Close the changed-proof publication window BEFORE changing any
+            # returned row. A second mutation cannot become a renewed hint.
+            self.check()
+            for row in files:
+                expected=renewed.get(row['path'],row)
+                need(pin(row['path'])==expected['pin'],'recipe dependency changed before pin refresh')
+            for row in files:
+                if row['path']in renewed:row.update(renewed[row['path']])
+        return bool(renewed)if refresh else True
+
+    def compatible_proof(self,inputs):
+        from compilation_domains import PSO_RECIPE_PROTOCOLS
+        code=self.scope['code']
+        if not isinstance(code,dict)or set(code)!={'schema','kind','files'}or type(code.get('schema'))is not int or code['schema']!=2 or code.get('kind')!='per-recipe-input-protocols':return None
+        if not isinstance(code['files'],dict)or set(code['files'])!=PSO_RECIPE_PROTOCOLS:return None
+        for old_code in reviewed_recipe_predecessors(code):
+            previous={**inputs,'scope':{**inputs['scope'],'code':old_code}}
+            parser=digest(old_code);key=metadata_identity(dict(schema=1,parser=parser,inputs=previous))
+            # Keep the generic resource parser/store source and identity
+            # unchanged. This exact old namespace read is recipe-only and
+            # retains the original bounded record SHA/schema/input checks.
+            try:
+                self.check()
+                cursor=self.store.db.execute('SELECT sha,payload FROM products WHERE key=? AND length(payload)<=? ORDER BY id DESC LIMIT 4',(key,MAX_ROW))
+                for expected,raw in cursor:
+                    if not isinstance(raw,bytes)or hashlib.sha256(raw).hexdigest()!=expected:continue
+                    try:
+                        record=json.loads(raw)
+                        if set(record)!={'schema','parser','inputs','value'}or type(record['schema'])is not int or record['schema']!=1 or record['parser']!=parser or record['inputs']!=previous:continue
+                        return record['value']
+                    except(ValueError,KeyError,TypeError):continue
+            except sqlite3.DatabaseError as error:self.refused(error)
+        return None
+
+    def reuse(self,unit):
+        try:
+            inputs=self.inputs(unit);value=self.store.get(inputs);compatible=False
+            if value is None:value=self.compatible_proof(inputs);compatible=value is not None
+            if value is None:self.stats['misses']+=1;return None
+            need(set(value)=={'schema','files','native_verification','runtime_artifact_authority'},'recipe proof fields')
+            need(type(value['schema'])is int and value['schema']==1 and value['native_verification']=='actual-worker-and-stable-environment'
+                and value['runtime_artifact_authority']is False,'actual committed recipe verification required')
+            refreshed=self.current_files(value['files'],cache=Path(unit['namespace']['cache']),geometry=self.geometry_scope(unit),refresh=True)
+            if refreshed or compatible:
+                # Historical native verification is retained only for the
+                # SAME current inputs, compiler and exact native bytes. This
+                # is not a new worker result or an executable import receipt.
+                self.check()
+                for row in value['files']:need(pin(row['path'])==row['pin'],'recipe dependency changed before proof publication')
+                if self.store.put(inputs,value):
+                    if refreshed:self.stats['refreshed']+=1
+                if compatible:self.stats['compatible_reused']+=1
+            self.stats['reused']+=1
+            return dict(status='required-recipe-schedule-reused',previous_native_verification=True,
+                native_worker_invoked=False,runtime_artifact_authority=False,proof_identity=digest(value))
+        except(OSError,ValueError,KeyError,TypeError)as error:self.refused(error);return None
+
+    def observe(self,unit,row,local_keys):
+        """Record only actual worker events; not ready until queue commit."""
+        try:
+            from game_pso_queue import local_preparation_ready
+            from prepare_game_psos import preparation_ready
+            from local_metal_builder import load_request,read_json,canonical
+            need(row.get('exit')==0 and local_preparation_ready(row,preparation_ready),'real successful local native recipe required')
+            inputs=self.inputs(unit,candidate=True);files={};cache=Path(unit['namespace']['cache']);geometry=self.geometry_scope(unit)
+            def remember(p,sha=None,size=None):
+                proof=self.proof_file(p,sha,size,cache=cache,geometry=geometry);files[proof['path']]=proof
+            refs=[unit['profile']['reference'],unit['key']['reference']]
+            for stage in unit['stages']:refs.extend((stage['metadata'],stage['spirv']))
+            for ref in refs:remember(Path(ref['path']),ref['sha256'],ref['bytes'])
+            if geometry is not None:
+                from game_pso_geometry_adapter import validate_packet
+                adapter=unit['owned_geometry_pso'];ref=adapter['packet']
+                _,held=validate_packet(unit,self.layout,ref,adapter['cache_root'],self.check)
+                remember(Path(ref['path']),ref['sha256'],ref['bytes'])
+                # Include every byte the existing schema2 adapter admitted:
+                # key/Profile, spec/SPIR-V, retranslation receipts and GS copy.
+                for path,raw in held.items():remember(path,hashlib.sha256(raw).hexdigest(),len(raw))
+            need(isinstance(local_keys,list)and 0<len(local_keys)<=16 and all(isinstance(k,str)and HEX.fullmatch(k)for k in local_keys),'actual bounded local request events required')
+            for key in set(local_keys):
+                original=None
+                for folder in(self.requests,self.requests/key[:2]):
+                    if not folder.exists():continue
+                    directory(folder)
+                    has=[os.path.lexists(folder/(key+suffix))for suffix in('.json','.metal')]
+                    if not any(has):continue
+                    need(all(has),'unpaired local request dependency')
+                    request,source=load_request(folder,key,self.cohort)
+                    need(original is None or original==request,'conflicting local request copies');original=request
+                    remember(folder/(key+'.json'));remember(folder/(key+'.metal'),request['source_sha256'],len(source));del source
+                need(original is not None,'native local request missing')
+                remember(self.libraries/'build.json')
+                blob=self.proof_file(self.libraries/(key+'.metallib'),cache=cache)
+                receipt=read_json(self.libraries/(key+'.json'))
+                need(canonical(receipt)==canonical(dict(original,build_id=self.build,library_sha256=blob['sha256'],library_bytes=blob['bytes'])),'current native library receipt mismatch')
+                files[blob['path']]=blob;remember(self.libraries/(key+'.json'))
+            roots=[]
+            for p in self.artifact.iterdir():
+                if p.name.startswith('native-pipeline-artifacts-v1-')and HEX.fullmatch(p.name.removeprefix('native-pipeline-artifacts-v1-')):
+                    roots.append(directory(p));need(len(roots)<=64,'native artifact location lookup budget')
+            for event in row['artifact_events']:
+                key=event['key'];matches=[]
+                for root in roots:
+                    receipt_path=root/(key+'.json')
+                    if not os.path.lexists(receipt_path):continue
+                    receipt=json.loads(checked_bytes(receipt_path,limit=4096)[0]);prep=root.name.removeprefix('native-pipeline-artifacts-v1-')
+                    need(type(receipt.get('schema'))is int and receipt['schema']==1 and receipt['recipe_key']==key and receipt['preparation']==prep,'native artifact receipt identity')
+                    name=receipt['archive'];need(isinstance(name,str)and len(name)<=240 and name.startswith(key+'-')and name.endswith('.binaryarchive')and '/'not in name and '\\'not in name and '..'not in name,'native archive path')
+                    if receipt['archive_sha256']!=event['archive_sha256']:continue
+                    remember(receipt_path);remember(root/name,event['archive_sha256'],receipt['archive_bytes']);matches.append(root)
+                need(len(matches)==1,'unambiguous actual native artifact required')
+            proof=dict(schema=1,files=list(files.values()),native_verification='pending-real-environment-check',runtime_artifact_authority=False)
+            self.current_files(proof['files'],cache=cache,geometry=geometry);self.store.put(inputs,proof)
+        except(OSError,ValueError,KeyError,TypeError,LocalRefused)as error:
+            if isinstance(error,LocalStopped):raise
+            self.refused(error)
+
+    def commit(self,unit):
+        """Only called after the existing full phase environment check passed."""
+        try:
+            proof=self.store.get(self.inputs(unit,candidate=True))
+            if proof is None:return False
+            need(proof.get('native_verification')=='pending-real-environment-check','pending current-session native candidate required')
+            refreshed=self.current_files(proof['files'],cache=Path(unit['namespace']['cache']),geometry=self.geometry_scope(unit),refresh=True);proof['native_verification']='actual-worker-and-stable-environment'
+            if refreshed:
+                self.check()
+                for row in proof['files']:need(pin(row['path'])==row['pin'],'recipe dependency changed before native proof publication')
+            if self.store.put(self.inputs(unit),proof):
+                self.stats['published']+=1
+                if refreshed:self.stats['refreshed']+=1
+                return True
+        except(OSError,ValueError,KeyError,TypeError)as error:self.refused(error)
+        return False
+
+    def close(self):self.store.close();self.memo.clear()

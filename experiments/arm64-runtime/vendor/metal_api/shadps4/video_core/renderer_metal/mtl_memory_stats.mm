@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <malloc/malloc.h>
+#include <cstdlib>
 #include <mutex>
 #include <memory>
 #include <unordered_map>
@@ -175,6 +178,63 @@ void CaptureLifetimes() {
     for(const auto& d:history.recent)if(d.destroyed_us)
         FrameCapture::Native(std::format("{{\"op\":\"memory_destroyed\",\"uid\":{},\"native\":{},\"kind\":{},\"bytes\":{},\"born_us\":{},\"retired_us\":{},\"destroyed_us\":{}}}",d.entry.uid,d.native,unsigned(d.entry.kind),d.entry.bytes,d.entry.born_us,d.entry.retired_us,d.destroyed_us));
 }
+// Optional, address-free attribution of this process only. Neither page
+// contents nor paths are logged. Sample after the normal ledger snapshot.
+static void ReportVM(const task_vm_info_data_t& vm) {
+    static const bool enabled = [] {
+        const char* s = std::getenv("BB_MTL_VM_AUDIT");
+        return s && s[0] == '1';
+    }();
+    if (!enabled) return;
+    const auto start = NowUs();
+    malloc_statistics_t heap{};
+    malloc_zone_statistics(nullptr, &heap);
+    std::printf("Metal vm audit: us=%llu footprint=%llu internal=%llu compressed=%llu "
+                "resident=%llu reusable=%llu external=%llu graphics=%lld graphics_compressed=%lld "
+                "heap_used=%zu heap_capacity=%zu heap_blocks=%u regions=%d\n",
+                (unsigned long long)start, (unsigned long long)vm.phys_footprint,
+                (unsigned long long)vm.internal, (unsigned long long)vm.compressed,
+                (unsigned long long)vm.resident_size, (unsigned long long)vm.reusable,
+                (unsigned long long)vm.external, (long long)vm.ledger_tag_graphics_footprint,
+                (long long)vm.ledger_tag_graphics_footprint_compressed, heap.size_in_use,
+                heap.size_allocated, heap.blocks_in_use, vm.region_count);
+    static std::uint64_t previous = 0;
+    if (start - previous < 30000000) return;
+    previous = start;
+    struct Pages { std::uint64_t dirty{}, swapped{}, resident{}, regions{}; };
+    std::array<Pages, 257> totals{};
+    mach_vm_address_t address = 0;
+    unsigned count = 0;
+    for (;count < 32768; ++count) {
+        vm_region_submap_info_data_64_t info{};
+        mach_msg_type_number_t size = VM_REGION_SUBMAP_INFO_COUNT_64;
+        natural_t depth = 0;
+        mach_vm_size_t length = 0;
+        const auto kr = mach_vm_region_recurse(mach_task_self(), &address, &length, &depth,
+                        reinterpret_cast<vm_region_recurse_info_t>(&info), &size);
+        if (kr == KERN_INVALID_ADDRESS) break;
+        if (kr != KERN_SUCCESS || !length || address + length <= address) return;
+        if (!info.is_submap) {
+            auto& t = totals[info.user_tag < 256 ? info.user_tag : 256];
+            t.dirty += info.pages_dirtied;
+            t.swapped += info.pages_swapped_out;
+            t.resident += info.pages_resident;
+            ++t.regions;
+        }
+        address += length;
+    }
+    if (count == 32768) return;
+    for (unsigned i = 0; i < totals.size(); ++i) {
+        const auto& t = totals[i];
+        if (!t.regions) continue;
+        std::printf("Metal vm tag: us=%llu tag=%u dirty=%llu swapped=%llu resident=%llu regions=%llu\n",
+                    (unsigned long long)start, i, (unsigned long long)t.dirty, (unsigned long long)t.swapped,
+                    (unsigned long long)t.resident, (unsigned long long)t.regions);
+    }
+    std::printf("Metal vm scan: us=%llu duration_us=%llu page_size=%u\n",
+                (unsigned long long)start, (unsigned long long)(NowUs()-start), (unsigned)vm_page_size);
+}
+
 void Report(const void* pointer, bool force) {
     using Clock = std::chrono::steady_clock;
     static auto last = Clock::time_point{};
@@ -199,6 +259,7 @@ void Report(const void* pointer, bool force) {
     }
     task_vm_info_data_t vm{}; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     const bool valid = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS && count >= TASK_VM_INFO_REV3_COUNT;
+    if (valid) ReportVM(vm);
     id<MTLDevice> device = (__bridge id<MTLDevice>)pointer;
     // Opaque allocations include MetalFX internals, pipelines, drawables and driver metadata.
     // This is reconciliation, not a fabricated exact total for any of those components.

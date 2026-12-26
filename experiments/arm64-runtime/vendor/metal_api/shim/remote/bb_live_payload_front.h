@@ -37,26 +37,26 @@ bool ServeLivePayload(LivePayloadShared& s,LifetimeJournal& journal,
    if(journal.lost.load(std::memory_order_acquire)||!BbPayload::Get().Ready()||peer_gone())return false;
    s.granted={actual.address,actual.size,actual.generation,std::uint32_t(actual.domain),0};
    s.mapping=mapping;s.granted_traps=required;s.journal_frontier=journal.written.load(std::memory_order_acquire);
-   granted=true;s.stage.store(LiveGranted,std::memory_order_release);
+   granted=true;LivePublish(s,LiveGranted);
    while(s.stage.load(std::memory_order_acquire)!=LiveComplete){
     if(peer_gone()){aborted=true;break;}
-    std::this_thread::sleep_for(std::chrono::microseconds(50));
+    LiveWait(s,LiveGranted);
    }
    if(!aborted&&retire&&s.completion_success==1){
     RuntimeLiveRetirement retired{};
     if(runtime_memory_retire_live_read_protection(s.address,s.size,&retired)){
      s.retirement={retired.address,retired.size,1,0};
-     s.stage.store(LiveRetired,std::memory_order_release);
+     LivePublish(s,LiveRetired);
      while(s.stage.load(std::memory_order_acquire)!=LiveRetirementSynced){
       if(peer_gone()){aborted=true;break;}
-      std::this_thread::sleep_for(std::chrono::microseconds(50));
+      LiveWait(s,LiveRetired);
      }
     }
    }
    return !aborted;
   });
  }
- s.stage.store(aborted?LiveAborted:(granted?LiveFinished:LiveRejected),std::memory_order_release);
+ LivePublish(s,aborted?LiveAborted:(granted?LiveFinished:LiveRejected));
  return true;
 }
 } // namespace BbRemote

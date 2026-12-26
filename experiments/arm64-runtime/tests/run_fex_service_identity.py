@@ -28,7 +28,7 @@ def main():
   guard.check(preflight=True);start=time.monotonic();raw=runner.run(list(map(str,args)),1800,guard,cwd=a.source);(e/(label+'.log')).write_bytes(raw);report['steps'].append(dict(label=label,seconds=time.monotonic()-start));publish();return raw
  def build(label):run(label,['/opt/homebrew/bin/cmake','--build',a.build,'--target','bb-game-arm64','test_fex_prepared_disk','--parallel','2'])
  def snapshot():
-  value=json.loads((a.build/'generated/cpu_cache_build.json').read_text());assert value['schema']==2
+  value=json.loads((a.build/'generated/cpu_cache_build.json').read_text());assert value['schema']in(2,3)
   return dict(runtime=value['runtime_build'],bridge=value['bridge_build'],runtime_parts=value['runtime_parts'],bridge_parts=value['bridge_parts'],raw_input_sha256=value['raw_input_sha256'],provenance=value['provenance_parts'],cpu=sha(a.build/'Bin/bb-game-arm64'),identity_header=sha(a.build/'generated/bb_cpu_cache_build.h'))
  binary=a.build/'Bin/test_fex_prepared_disk'
  def control(label,mode,base):return run(label,[binary,mode,state,base,'actual-build-identity'])

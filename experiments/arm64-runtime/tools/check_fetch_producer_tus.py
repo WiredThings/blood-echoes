@@ -1,14 +1,14 @@
 """Bounded original-TU compile controls; no renderer link or game/GPU start.
 
 Reuses a recorded native build's actual include/ABI flags, substitutes current
-source root, and compiles only the two edited TUs. Private temporary objects are
+source root, and compiles only the listed translation units. Private temporary objects are
 deleted after nm checks. The published result contains commands/SHA/counts only.
 """
 from pathlib import Path
 import argparse,hashlib,json,os,re,select,subprocess,tempfile,time
 
 ROOT=Path(__file__).resolve().parents[1]
-EDITED=['vendor/metal_api/shadps4/shader_recompiler/frontend/fetch_shader.cpp','vendor/metal_api/shadps4/video_core/pipeline_cache_core.cpp','vendor/metal_api/shadps4/video_core/pipeline_cache_core_serialization.cpp','vendor/metal_api/shadps4/video_core/cache_storage.cpp']
+EDITED=['vendor/metal_api/shadps4/shader_recompiler/frontend/fetch_shader.cpp','vendor/metal_api/shadps4/video_core/pipeline_cache_core.cpp','vendor/metal_api/shadps4/video_core/pipeline_cache_runtime_warmup.cpp','vendor/metal_api/shadps4/video_core/cache_storage.cpp']
 def sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def main():
  p=argparse.ArgumentParser();p.add_argument('--baseline',type=Path,default=ROOT/'evidence/tiling-library-integration-20261026/native/build.json');p.add_argument('--output',type=Path);a=p.parse_args();baseline=a.baseline.resolve(strict=True);manifest=json.loads(baseline.read_text());unit=next(u for u in manifest['units']if'game_artifact_native'in u['source'])
@@ -45,6 +45,6 @@ def main():
       if proc.poll()is None:proc.kill();proc.wait(timeout=5)
      record['disabled_preprocess']=dict(command=pp_command,bytes=output_bytes,collector_identifiers=forbidden,output_retained=False)
  assert before=={name:sha(ROOT/name)for name in sources},'sources changed during TU controls'
- summary=dict(schema=1,status='passed',baseline=str(baseline),baseline_sha256=sha(baseline),source_sha256=before,controls=results,seconds=time.monotonic()-started,objects_retained=False,game_started=False,GPU_started=False,renderer_linked=False,formal_data_modified=False,qualification='Two actual changed translation units compiled with current sources and recorded native ABI flags at O0, macro OFF/ON; not a coherent complete renderer build or gameplay test.')
+ summary=dict(schema=1,status='passed',baseline=str(baseline),baseline_sha256=sha(baseline),source_sha256=before,controls=results,seconds=time.monotonic()-started,objects_retained=False,game_started=False,GPU_started=False,renderer_linked=False,formal_data_modified=False,qualification='Selected translation units compiled with current sources and recorded native ABI flags at O0, macro OFF/ON; not a coherent complete renderer build or gameplay test.')
  (out/'summary.json').write_text(json.dumps(summary,indent=2)+'\n');print(out/'summary.json');print(json.dumps(dict(status=summary['status'],controls=len(results),seconds=summary['seconds'],macro_off_collector_symbols=0,game_started=False,GPU_started=False),indent=2))
 if __name__=='__main__':main()

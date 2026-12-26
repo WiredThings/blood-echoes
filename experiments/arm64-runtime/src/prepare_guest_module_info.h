@@ -48,7 +48,7 @@ inline HelperSelection SelectHelper(const std::filesystem::path&actual){
 inline HelperSelection ActualHelper(){
  const auto& admission=BbBundledRuntime::Actual();
  if(admission){
-  if(!admission->IsCpu())throw std::runtime_error("module preparation requires admitted CPU role");
+  if(!admission->IsCpu()&&!admission->IsCpuPreparer())throw std::runtime_error("module preparation requires admitted CPU role");
   return {admission->executable,admission->code_root,admission->tools.at("prepare_module_metadata.py"),true};
  }
  char path[4096];uint32_t size=sizeof(path);

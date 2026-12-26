@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Authored files + in-process fake tool runner only; never spawns xcrun/Metal/GPU/game."""
 from pathlib import Path
-import copy,hashlib,json,os,sys,tempfile,unittest
+import copy,hashlib,json,os,signal,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
 import local_metal_builder as builder
 sys.path.insert(0,str(builder.PROJECT/'tools'))
@@ -51,7 +51,10 @@ class FakeRunner:
 
 class BuilderTests(unittest.TestCase):
  @classmethod
- def setUpClass(cls):cls.top=Path(tempfile.mkdtemp(prefix='local-aot-builder-authored-',dir=builder.PROJECT/'state'))
+ def setUpClass(cls):
+  temporary = tempfile.TemporaryDirectory(prefix='local-aot-builder-authored-', dir=builder.PROJECT/'state')
+  cls.addClassCleanup(temporary.cleanup)
+  cls.top = Path(temporary.name)
  def setUp(self):
   self.case=Path(tempfile.mkdtemp(prefix='case-',dir=self.top));self.root=self.case/'local-metal';self.root.mkdir()
   self.cohort='a'*64;self.folder=self.root/self.cohort;self.folder.mkdir();self.requests=self.folder/'requests';self.requests.mkdir()
@@ -68,6 +71,61 @@ class BuilderTests(unittest.TestCase):
  def select_cohort(self,value):
   self.cohort=value;self.folder=self.root/value;self.folder.mkdir(exist_ok=True)
   self.requests=self.folder/'requests';self.requests.mkdir(exist_ok=True)
+ def export_sharded(self, source):
+  key, request = self.export(source)
+  shard = self.requests / key[:2]
+  shard.mkdir(exist_ok=True)
+  for suffix in ('.json', '.metal'):
+   path = self.requests / (key + suffix)
+   path.rename(shard / path.name)
+  return key, request
+
+ def run_delta(self, baseline, keys):
+  chain = builder.NativeToolchain(self.runner, fingerprint=self.runner.fingerprint)
+  with patch('paged_metal_requests.RequestIndex', side_effect=AssertionError('full request scan')):
+   return builder.build(self.root, self.cohort, enabled=True, guard=self.guard, toolchain=chain,
+                        new_requests=keys, expected_local=(baseline['build_id'], baseline['preparation_environment_identity']))
+
+ def test_delta_builds_only_sharded_key_and_retries_without_recompiling(self):
+  old_key, _ = self.export()
+  baseline = self.run_builder()
+  self.assertEqual(baseline['status'], 'passed', baseline)
+  old_library = self.artifact(baseline, old_key, '.metallib')
+  previous = old_library.stat(), old_library.read_bytes()
+  key, request = self.export_sharded(b'kernel void main0() { /* delta */ }')
+  result = self.run_delta(baseline, [key])
+  self.assertEqual(result['status'], 'passed', result)
+  self.assertEqual((result['requests'], result['request_tree_scans'], result['built']), (1, 0, 1))
+  self.assertEqual(len(result['added_rows']), 4)
+  self.assertTrue(builder.already_succeeded(old_library.parent, request, baseline['build_id']))
+  self.assertEqual((old_library.stat().st_ino, old_library.read_bytes()), (previous[0].st_ino, previous[1]))
+  count = len(self.runner.compiles())
+  retry = self.run_delta(baseline, [key])
+  self.assertEqual((retry['status'], retry['skipped'], retry['built']), ('passed', 1, 0))
+  self.assertEqual(len(self.runner.compiles()), count)
+
+ def test_delta_refuses_half_pair_bad_source_tool_change_and_interrupted_output(self):
+  self.export()
+  baseline = self.run_builder()
+  self.assertEqual(baseline['status'], 'passed', baseline)
+  key, _ = self.export_sharded(b'kernel void main0() { /* delta */ }')
+  source = self.requests / key[:2] / (key + '.metal')
+  raw = source.read_bytes()
+  count = len(self.runner.compiles())
+  source.unlink()
+  self.assertEqual(self.run_delta(baseline, [key])['status'], 'refused')
+  source.write_bytes(b'tampered')
+  self.assertEqual(self.run_delta(baseline, [key])['status'], 'refused')
+  source.write_bytes(raw)
+  library = self.artifact(baseline, key, '.metallib')
+  library.write_bytes(b'interrupted before receipt')
+  self.assertEqual(self.run_delta(baseline, [key])['status'], 'refused')
+  self.assertEqual(library.read_bytes(), b'interrupted before receipt')
+  library.unlink()
+  self.runner.tools['metal'].write_bytes(b'different compiler')
+  self.assertEqual(self.run_delta(baseline, [key])['status'], 'refused')
+  self.assertEqual(len(self.runner.compiles()), count)
+
  def test_retained_full_source_product_reused_across_cohorts_and_back(self):
   key,request=self.export();first=self.run_builder();self.assertEqual(first['status'],'passed',first)
   previous=self.artifact(first,key,'.metallib');old=previous.read_bytes();receipt=self.artifact(first,key,'.json');old_receipt=receipt.read_bytes();compiles=len(self.runner.compiles())
@@ -119,7 +177,11 @@ class BuilderTests(unittest.TestCase):
   receipt=json.loads(self.artifact(result,key,'.json').read_text());library=self.artifact(result,key,'.metallib').read_bytes()
   self.assertEqual(receipt,builder.expected_receipt(request,result['build_id'],library));count=len(self.runner.compiles())
   warmed=self.run_builder();self.assertEqual(warmed['status'],'passed');self.assertEqual(warmed['skipped'],1);self.assertEqual(len(self.runner.compiles()),count)
-  self.assertTrue(all(path.is_relative_to(self.folder/'artifacts')for path in self.folder.rglob('*')if path.is_file()and not path.is_relative_to(self.requests)))
+  containers=self.folder/'library-containers-v1'/result['build_id']
+  self.assertTrue(all(path.is_relative_to(self.folder/'artifacts')or path.is_relative_to(containers)for path in self.folder.rglob('*')if path.is_file()and not path.is_relative_to(self.requests)))
+  self.assertEqual(result['library_containers']['records'],1)
+  self.assertEqual(warmed['library_containers']['source_reads'],0)
+  self.assertEqual(warmed['library_containers']['appended_bytes'],0)
  def test_actual_sdk_metadata_changes_product_identity_and_keeps_old_artifacts(self):
   key,_=self.export();first=self.run_builder();self.assertEqual(first['status'],'passed',first)
   old=self.artifact(first,key,'.metallib');before=old.read_bytes()
@@ -240,7 +302,7 @@ class BuilderTests(unittest.TestCase):
   def launch(*args,**kwargs):
    kwargs['stdout'].write(b'X'*3000+private_marker+b'\n');kwargs['stdout'].flush();return Process()
   runner=builder.FixedRunner(self.case)
-  with patch.object(builder.subprocess,'Popen',side_effect=launch),patch.object(builder.os,'killpg')as kill:
+  with patch.object(subprocess,'Popen',side_effect=launch),patch.object(builder.os,'killpg')as kill:
    with self.assertRaises(builder.Refused)as caught:runner.run(['/usr/bin/xcrun','metal','--version'],60,self.guard)
   kill.assert_not_called();self.assertNotIn(private_marker.decode(),str(caught.exception))
   self.assertIn('private diagnostic tail:',str(caught.exception))
@@ -252,9 +314,9 @@ class BuilderTests(unittest.TestCase):
    def poll(self):return self.returncode
    def wait(self,timeout):self.returncode=-15;return self.returncode
   process=Process();runner=builder.FixedRunner(self.case)
-  with patch.object(builder.subprocess,'Popen',return_value=process)as launch,patch.object(builder.os,'killpg')as kill,patch.object(builder.time,'monotonic',side_effect=[0.0,1.0]):
+  with patch.object(subprocess,'Popen',return_value=process)as launch,patch.object(builder.os,'killpg')as kill,patch.object(builder.time,'monotonic',side_effect=[0.0,1.0]):
    with self.assertRaises(builder.Stopped):runner.run(['/usr/bin/xcrun','metal','--version'],.5,self.guard)
-  kill.assert_called_once_with(process.pid,builder.signal.SIGTERM)
+  kill.assert_called_once_with(process.pid,signal.SIGTERM)
   kwargs=launch.call_args.kwargs;self.assertIs(kwargs['shell'],False);self.assertTrue(kwargs['start_new_session'])
   self.assertEqual(kwargs['env'],{'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':str(self.case),'TMPDIR':str(self.case)+'/'})
  def test_fixed_runner_escalates_only_its_unresponsive_fake_group(self):
@@ -263,12 +325,12 @@ class BuilderTests(unittest.TestCase):
    def poll(self):return self.returncode
    def wait(self,timeout):
     self.waits+=1
-    if self.waits==1:raise builder.subprocess.TimeoutExpired('authored fake compiler',timeout)
+    if self.waits==1:raise subprocess.TimeoutExpired('authored fake compiler',timeout)
     self.returncode=-9;return self.returncode
   process=Process();runner=builder.FixedRunner(self.case)
-  with patch.object(builder.subprocess,'Popen',return_value=process),patch.object(builder.os,'killpg')as kill,patch.object(builder.time,'monotonic',side_effect=[0.0,1.0]):
+  with patch.object(subprocess,'Popen',return_value=process),patch.object(builder.os,'killpg')as kill,patch.object(builder.time,'monotonic',side_effect=[0.0,1.0]):
    with self.assertRaises(builder.Stopped):runner.run(['/usr/bin/xcrun','metal','--version'],.5,self.guard)
-  self.assertEqual(kill.call_args_list,[unittest.mock.call(process.pid,builder.signal.SIGTERM),unittest.mock.call(process.pid,builder.signal.SIGKILL)])
+  self.assertEqual(kill.call_args_list,[unittest.mock.call(process.pid,signal.SIGTERM),unittest.mock.call(process.pid,signal.SIGKILL)])
  def test_fixed_runner_protection_stop_terminates_owned_fake_child(self):
   class Process:
    pid=876545;returncode=None
@@ -280,9 +342,9 @@ class BuilderTests(unittest.TestCase):
     self.calls+=1
     if self.calls>1:raise builder.Stopped('authored locked screen')
   process=Process();runner=builder.FixedRunner(self.case)
-  with patch.object(builder.subprocess,'Popen',return_value=process),patch.object(builder.os,'killpg')as kill:
+  with patch.object(subprocess,'Popen',return_value=process),patch.object(builder.os,'killpg')as kill:
    with self.assertRaisesRegex(builder.Stopped,'locked screen'):runner.run(['/usr/bin/xcrun','metal','--version'],60,Guard())
-  kill.assert_called_once_with(process.pid,builder.signal.SIGTERM)
+  kill.assert_called_once_with(process.pid,signal.SIGTERM)
  def test_fixed_runner_bounds_live_compiler_output_without_full_reads(self):
   class Process:
    pid=876546;returncode=None
@@ -290,9 +352,9 @@ class BuilderTests(unittest.TestCase):
    def wait(self,timeout):self.returncode=-15;return self.returncode
   process=Process();output=self.case/'oversized.air';output.write_bytes(b'123456789')
   runner=builder.FixedRunner(self.case)
-  with patch.object(builder.subprocess,'Popen',return_value=process),patch.object(builder.os,'killpg')as kill,patch.object(builder,'regular_bytes',side_effect=AssertionError('must stat, not reread whole IR')):
+  with patch.object(subprocess,'Popen',return_value=process),patch.object(builder.os,'killpg')as kill,patch.object(builder,'regular_bytes',side_effect=AssertionError('must stat, not reread whole IR')):
    with self.assertRaisesRegex(builder.Stopped,'output size/type'):runner.run(['/usr/bin/xcrun','metal','--version'],60,self.guard,outputs=((output,8),))
-  kill.assert_called_once_with(process.pid,builder.signal.SIGTERM)
+  kill.assert_called_once_with(process.pid,signal.SIGTERM)
  def test_real_policy_warning_continues_but_sustained_severe_and_total_swap_stop(self):
   class Observer:
    sample=dict(locked=False,pressure=1,swap_mib=0)
@@ -302,7 +364,8 @@ class BuilderTests(unittest.TestCase):
   observer.sample['pressure']=4;clock[0]=2;guard.check();clock[0]=7
   with self.assertRaises(builder.Stopped):guard.check()
   observer.sample=dict(locked=False,pressure=1,swap_mib=0);clock[0]=0
-  guard=builder.Safety(observer,lambda:None,MemoryPolicy,clock=lambda:clock[0]);clock[0]=10;observer.sample['swap_mib']=2049
+  guard=builder.Safety(observer,lambda:None,MemoryPolicy,clock=lambda:clock[0]);clock[0]=10;observer.sample['swap_mib']=4096;guard.check()
+  clock[0]=11;observer.sample['swap_mib']=4097
   with self.assertRaises(builder.Stopped):guard.check()
  def test_real_memory_policy_is_used_with_authored_observer_only(self):
   class Observer:

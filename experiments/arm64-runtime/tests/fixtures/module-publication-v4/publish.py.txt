@@ -1,0 +1,23 @@
+def publish(self):
+    self.check()
+    self.origin_verified=None # A later phase/use must prove its source epoch anew.
+    self.origin_refused=None
+    stable_source=unchanged(self.source_token,[self.source])
+    if (self.legacy_hits or self.native_legacy_hits)and not stable_source:raise ValueError('registered source changed during module reuse')
+    if self.source_hashes is not None:
+        if directory(self.source)!=self.source or stat.S_IMODE(self.source.stat().st_mode)!=0o500:raise ValueError('selected source readonly scope changed')
+        self.source_hashes.publish()
+    if not self.readonly_source or not(self.verified or self.native_verified)or not replaceable(self.path):return False
+    # This is a per-input SOURCE proof. Packet SHA and every frozen input
+    # are rechecked on use, while the original controller still checks the
+    # native receipt/SPIR-V/nonce/cohort. Unrelated products and report files
+    # cannot invalidate an already proved packet. No whole-cache read pass.
+    # Generic rows keep their stable keys. Superseded typed validator
+    # namespaces need not grow this one original bounded receipt forever.
+    typed='typed:'+self.producer['typed_validator_sha256']+':'
+    native={k:v for k,v in self.native_prior.items()if not k.startswith('typed:')or k.startswith(typed)}
+    body=dict(binding=self.binding,producer=self.producer,
+        verified={**self.prior,**self.verified},native_verified={**native,**self.native_verified})
+    saved=dict(body=body,sha256=digest(body))
+    if len(json.dumps(saved,separators=(',',':')).encode())>MAX_RECEIPT:return False
+    write_json(self.path,saved);return True

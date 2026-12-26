@@ -5,6 +5,7 @@ facts supply provenance; they never invent draw state, mutate cache keys, or tur
 an old producer into trusted native input. No GPU or game is executed.
 """
 from pathlib import Path
+from geometry_packet_admission import source_profile_key,digest
 import argparse,collections,hashlib,json,os,re,sqlite3,tempfile,time
 from game_pso_candidates import cache_records,directory
 from game_pso_owned_audit import checked_bytes,audit_owned_stage,audit_owned_key_profile,metadata_sections,load_canonical_layout
@@ -17,7 +18,6 @@ MAX_CACHES=128;MAX_RECORDS=100000;MAX_OUTPUT=256*1024*1024
 TITLE=re.compile(r'CUSA[0-9]{5}')
 def need(value,message):
  if not value:raise ValueError(message)
-def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def file_sha(path):
  with Path(path).open('rb')as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def exact_payload(unit):
@@ -38,12 +38,6 @@ def static_link(stage,table):
  if len(candidates)!=1:return dict(status='missing-static-code'if not candidates else'ambiguous-static-code',candidates=[x['identity']for x in candidates])
  item=candidates[0]
  return dict(status='unique-static-code',identity=item['identity'],variant_ids=[v['id']for v in item['variants']],source_reference_count=sum(len(v['evidence_refs'])for v in item['variants']))
-def source_profile_key(unit,layout):
- blobs={}
- for r in [unit['profile']['reference'],unit['key']['reference']]:
-  b,_=checked_bytes(Path(r['path']),expected=r['sha256']);need(len(b)==r['bytes'],'frozen input byte count');blobs[r['path']]=b
- audit_owned_key_profile(unit,blobs[unit['key']['reference']['path']],blobs[unit['profile']['reference']['path']],layout)
- return blobs
 
 def complete(*,project,caches,layout,static_index,output,title='CUSA03173',check=lambda:None):
  project=directory(Path(project));state=directory(project/'state');need(TITLE.fullmatch(title),'title identity');need(0<len(caches)<=MAX_CACHES,'explicit bounded QA cache list')

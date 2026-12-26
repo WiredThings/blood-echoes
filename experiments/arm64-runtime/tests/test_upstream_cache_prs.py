@@ -72,10 +72,15 @@ int main(int argc, char** argv) {
 '''
 
 IO_PREFIX = r'''
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -83,8 +88,10 @@ IO_PREFIX = r'''
 #include <mutex>
 #include <queue>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <type_traits>
+#include <unistd.h>
 #include <vector>
 #include "common/types.h"
 #include "common/polyfill_thread.h"
@@ -173,6 +180,46 @@ int main(int argc, char** argv) {
         assert(req_queue.empty());
         assert(std::distance(std::filesystem::directory_iterator(directory),
                              std::filesystem::directory_iterator{}) == 33);
+    } else if (mode == "unchanged-loose") {
+        std::atomic<unsigned> writes{};
+        sink_hook = [&] { ++writes; };
+        std::jthread worker(Storage::ProcessIO);
+        const auto submit = [&](Storage::BlobType type, const char* name) {
+            Storage::WriteVector(type, directory / name, std::vector<u8>{1, 2, 3});
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (num_requests && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            assert(num_requests == 0);
+        };
+        const auto key = directory / "main.key";
+        const auto recipe = directory / "helper.hostpso";
+        submit(Storage::BlobType::PipelineKey, "main");
+        submit(Storage::BlobType::HostPipelineRecipe, "helper");
+        assert(writes == 2);
+        submit(Storage::BlobType::PipelineKey, "main");
+        submit(Storage::BlobType::HostPipelineRecipe, "helper");
+        assert(writes == 2);
+
+        // Same length but wrong bytes must trigger the original atomic writer.
+        std::ofstream(key, std::ios::binary) << "bad";
+        submit(Storage::BlobType::PipelineKey, "main");
+        assert(writes == 3);
+        assert(std::ifstream(key, std::ios::binary).get() == 1);
+
+        // A leftover temporary must still go through normal interruption recovery.
+        const auto temp = directory / "helper.hostpso.tmp";
+        std::ofstream(temp, std::ios::binary) << "partial";
+        submit(Storage::BlobType::HostPipelineRecipe, "helper");
+        assert(writes == 4);
+        assert(!std::filesystem::exists(temp));
+
+        // An alias with identical bytes is still replaced by a regular file.
+        std::filesystem::remove(recipe);
+        std::filesystem::create_symlink(key, recipe);
+        submit(Storage::BlobType::HostPipelineRecipe, "helper");
+        assert(writes == 5);
+        assert(std::filesystem::is_regular_file(std::filesystem::symlink_status(recipe)));
+        assert(std::ifstream(recipe, std::ios::binary).get() == 1);
     } else if (mode == "already-stopped-preserves") {
         Storage::WriteVector(Storage::BlobType::PipelineKey, directory / "pending", std::vector<u8>{7});
         std::stop_source stop; stop.request_stop();
@@ -194,10 +241,10 @@ def io_harness(source):
     declarations = "std::mutex submit_mutex{};" + declarations
     process = source.split("void ProcessIO(", 1)[1].split("\nconstexpr std::string GetBlobFileExtension", 1)[0]
     process = "void ProcessIO(" + process
-    write = source.split("template <typename T>\nbool WriteVector", 1)[1].split("template <typename T>\nvoid LoadVector", 1)[0]
-    write = "template <typename T>\nbool WriteVector" + write
-    return (IO_PREFIX + declarations + "}\nnamespace Storage {\nenum class BlobType { PipelineKey };\n"
-            + 'inline std::string GetBlobFileExtension(BlobType) { return "key"; }\n'
+    write = source[source.index("#ifdef __APPLE__\nstatic bool UnchangedLooseBlob"):
+                   source.index("template <typename T>\nvoid LoadVector")]
+    return (IO_PREFIX + declarations + "}\nnamespace Storage {\nenum class BlobType { PipelineKey, HostPipelineRecipe };\n"
+            + 'inline std::string GetBlobFileExtension(BlobType t) { return t == BlobType::PipelineKey ? "key" : "hostpso"; }\n'
             + process + write + "}\n" + IO_SUFFIX)
 
 
@@ -247,6 +294,9 @@ class NativeUpstreamCacheControls(unittest.TestCase):
     def test_idle_worker_stop_wakes_waiter(self): self.run_io("idle-stop")
     def test_stop_during_active_drain_preserves_all_queued_writes(self): self.run_io("active-stop-drains")
     def test_preexisting_stop_does_not_hide_pending_requests(self): self.run_io("already-stopped-preserves")
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "Darwin loose-cache writer")
+    def test_identical_runtime_blobs_do_not_republish_but_damage_recovers(self):
+        self.run_io("unchanged-loose")
 
     def test_old_lru_trait_is_detected_by_executable_counterexample(self):
         header = (INCLUDE / "common/lru_cache.h").read_text()

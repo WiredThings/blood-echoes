@@ -47,6 +47,7 @@ def prepare(*,mode='auto',gpu_root,cohort,engine,graphics,builder=None,toolchain
   build_id=summary.get('build_id'),built=summary.get('built',0),skipped=summary.get('skipped',0),reused_products=summary.get('reused_products',0),repaired_products=summary.get('repaired_products',0),
   requests=summary.get('requests',0),summary=str(root/cohort/'artifacts/builder-summary.json'))
  if type(summary.get('persistent_audit_reused'))is bool:report['persistent_audit_reused']=summary['persistent_audit_reused']
+ if isinstance(summary.get('library_containers'),dict):report['library_containers']=summary['library_containers']
  if isinstance(summary.get('toolchain_registration'),dict):report['toolchain_registration']=summary['toolchain_registration']
  if 'stop_kind'in summary:report['stop_kind']=summary['stop_kind']
  # Stop/lock/memory safeguards are not source-fallback conditions.

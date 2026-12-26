@@ -30,16 +30,68 @@ class LargeInventory(unittest.TestCase):
   self.assertFalse(list(Path(result['path']).parent.glob('.inventory-*')))
  def test_changed_real_product_keeps_original_delta_validation(self):
   f=self.f;descriptor,scope=self.disk();p=f.cache/'pso.bin'
-  current=dict(unchanged=False,events=[[1,1,0,str(p).lstrip('/')]])
-  products=dict(scope=scope,files=descriptor,journal=dict(pins={'root':[1,0,0,0,0,0,'/']},events=[]))
+  current=dict(schema=1,unchanged=False,events=[[1,1,0,str(p).lstrip('/')]])
+  products=dict(scope=scope,files=descriptor,journal=dict(schema=1,pins={'root':[1,0,0,0,0,0,'/']},events=[]))
   with patch.object(journal,'query',return_value=current),patch.object(journal,'unchanged',return_value=True):
    self.assertTrue(quick._products_current(products,f.f.context,lambda:None))
    p.write_bytes(b'broken');self.assertFalse(quick._products_current(products,f.f.context,lambda:None))
- def test_corrupt_index_refuses_even_when_history_unchanged(self):
+ def test_unchanged_products_do_not_consume_corrupt_unused_inventory_but_events_require_full_integrity(self):
   f=self.f;descriptor,scope=self.disk();p=Path(descriptor['path']);p.write_bytes(b'bad database')
   with patch.object(journal,'query',return_value=dict(unchanged=True)):
-   with self.assertRaises(ValueError):quick._products_current(dict(files=descriptor,scope=scope,journal={}),f.f.context,lambda:None)
+   with patch.object(inventory,'Reader',side_effect=AssertionError('unchanged products opened row inventory')):
+    diagnostic={}
+    self.assertTrue(quick._products_current(dict(files=descriptor,scope=scope,journal={}),f.f.context,lambda:None,diagnostic))
+    self.assertEqual({k:v for k,v in diagnostic.items()if k.startswith('inventory_')},dict(inventory_full_checks=0,inventory_row_lookups=0,inventory_verified_bytes=0))
+  product=f.cache/'pso.bin'
+  current=dict(schema=1,unchanged=False,events=[[1,1,0,str(product).lstrip('/')]])
+  with patch.object(journal,'query',return_value=current):
+   with self.assertRaises(ValueError):quick._products_current(dict(files=descriptor,scope=scope,journal=dict(schema=1,pins={'root':[1,0,0,0,0,0,'/']},events=[])),f.f.context,lambda:None)
   self.assertEqual(p.read_bytes(),b'bad database')
+ def test_lazy_validates_format_early_and_opens_full_reader_once_for_multiple_rows(self):
+  f=self.f;descriptor,_=self.disk()
+  with patch.object(inventory,'Reader',wraps=inventory.Reader)as reader:
+   with inventory.rows(descriptor,f.f.context,lambda:None,lazy=True)as rows:
+    reader.assert_not_called();self.assertIsNotNone(rows.get(str(f.cache/'pso.bin')));self.assertIsNone(rows.get('/absent'));reader.assert_called_once()
+  for changes in(dict(storage='unknown'),dict(schema=True),dict(rows=0),dict(bytes=0),dict(path='/outside')):
+   with self.assertRaises(ValueError):
+    with inventory.rows(dict(descriptor,**changes),f.f.context,lambda:None,lazy=True):pass
+ def test_lazy_missing_or_linked_inventory_cannot_supply_a_row(self):
+  f=self.f;descriptor,_=self.disk();p=Path(descriptor['path']);p.unlink()
+  with inventory.rows(descriptor,f.f.context,lambda:None,lazy=True)as rows:
+   with self.assertRaises(OSError):rows.get('/authored')
+  other=p.parent/'other';other.write_bytes(b'preserved');p.symlink_to(other)
+  with inventory.rows(descriptor,f.f.context,lambda:None,lazy=True)as rows:
+   with self.assertRaises(ValueError):rows.get('/authored')
+  self.assertEqual(other.read_bytes(),b'preserved')
+ def test_shared_reader_fences_base_even_when_replay_needs_no_rows(self):
+  f=self.f;descriptor,scope=self.disk();index=Path(descriptor['path'])
+  products=dict(scope=scope,files=descriptor,journal={})
+  with inventory.rows(descriptor,f.f.context,lambda:None,lazy=True)as reader:
+   self.assertIsNotNone(reader.get(str(f.cache/'pso.bin')))
+   stamp=index.stat();os.utime(index,ns=(stamp.st_atime_ns,stamp.st_mtime_ns+1))
+   diagnostic={}
+   with patch.object(journal,'query',return_value=dict(unchanged=True)):
+    with self.assertRaisesRegex(ValueError,'warm index changed during delta replay'):
+     quick._products_current(products,f.f.context,lambda:None,diagnostic,shared_inventory=reader)
+   self.assertEqual(diagnostic['inventory_full_checks'],0)
+   self.assertEqual(diagnostic['inventory_row_lookups'],0)
+ def test_new_reader_fences_index_after_last_product_event_lookup(self):
+  f=self.f;descriptor,scope=self.disk();index=Path(descriptor['path']);product=f.cache/'pso.bin'
+  current=dict(schema=1,unchanged=False,events=[[1,1,0,str(product).lstrip('/')]])
+  products=dict(scope=scope,files=descriptor,journal=dict(schema=1,pins={'root':[1,0,0,0,0,0,'/']},events=[]))
+  def closing_journal(*args):
+   stamp=index.stat();os.utime(index,ns=(stamp.st_atime_ns,stamp.st_mtime_ns+1000000))
+   return True
+  diagnostic={}
+  with patch.object(journal,'query',return_value=current),patch.object(journal,'unchanged',side_effect=closing_journal):
+   with self.assertRaisesRegex(ValueError,'warm index changed during delta replay'):
+    quick._products_current(products,f.f.context,lambda:None,diagnostic)
+  self.assertEqual(diagnostic['inventory_full_checks'],1)
+  self.assertEqual(diagnostic['inventory_row_lookups'],1)
+ def test_exact_reviewed_inventory_dispatch_preserves_compile_contract_only(self):
+  current=hashlib.sha256(Path(inventory.__file__).read_bytes()).hexdigest();self.assertIn(current,quick.REVIEWED_INVENTORY_SCHEDULE_ALIASES)
+  self.assertEqual(quick._gpu_tool_identity('warm_product_inventory.py',current),quick.REVIEWED_INVENTORY_SCHEDULE_ALIASES[current])
+  self.assertEqual(quick._gpu_tool_identity('warm_product_inventory.py','e'*64),'e'*64)
  def test_wrong_root_digest_count_and_alias_refuse(self):
   f=self.f;d,_=self.disk()
   for changes in(dict(storage='sqlite-v2'),dict(sha256='0'*64),dict(rows=d['rows']+1),dict(bytes=d['bytes']+1),dict(path=str(f.cache/Path(d['path']).name))):

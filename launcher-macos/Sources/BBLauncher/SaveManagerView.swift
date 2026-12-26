@@ -9,8 +9,10 @@ extension LauncherModel {
         return SaveStore(user: userFolderURL, directory: dataURL.appendingPathComponent("save-backups/" + key))
     }
 
-    func runSaveOperation(_ operation: @escaping () throws -> Void, then: (() -> Void)? = nil) {
+    func runSaveOperation(_ operation: @escaping () throws -> Void,
+                          selectionChanged: (() -> Void)? = nil, then: (() -> Void)? = nil) {
         guard !isRunning, !saveBusy else { return }
+        invalidatePendingPlaySaves()
         saveRefreshID = UUID(); saveRefreshing = false
         saveBusy = true; saveStatus = L10n.key("Working with saves…")
         let store = saveStore
@@ -24,6 +26,16 @@ extension LauncherModel {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.saveBusy = false
+                guard self.userFolderURL == store.user else {
+                    // A completed operation can only update the selection it
+                    // captured. Refresh the new selection before continuing.
+                    self.saveStatus = ""
+                    self.saveCleanupStatus = ""
+                    self.refreshSaveBackups()
+                    selectionChanged?()
+                    self.resumePendingPlayAfterSave(succeeded: true)
+                    return
+                }
                 switch result {
                 case .success:
                     self.saveStatus = L10n.key("Saves verified")
@@ -36,7 +48,10 @@ extension LauncherModel {
                     }
                     self.refreshSaveBackups()
                     then?()
-                case .failure(let error): self.saveStatus = error.localizedDescription
+                    self.resumePendingPlayAfterSave(succeeded: true)
+                case .failure(let error):
+                    self.saveStatus = error.localizedDescription
+                    self.resumePendingPlayAfterSave(succeeded: false)
                 }
             }
         }
@@ -80,10 +95,10 @@ extension LauncherModel {
     func setOnline(_ online: Bool) {
         guard !isRunning, !saveBusy, online != prefs.online else { return }
         let store = saveStore, legacy = dataURL.appendingPathComponent("online-user")
-        runSaveOperation({ try store.prepareMode(online: online, legacy: legacy) }) { [weak self] in
+        runSaveOperation({ try store.prepareMode(online: online, legacy: legacy) }, then: { [weak self] in
             self?.prefs.online = online
             if online { self?.onlineController.load() } else { self?.onlineController.cancel() }
-        }
+        })
     }
 
     func makeSaveBackup() {
@@ -142,7 +157,8 @@ extension LauncherModel {
         alert.addButton(withTitle: L10n.key("Restore")); alert.addButton(withTitle: L10n.key("Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let store = saveStore
-        runSaveOperation({ try store.locked { try store.restore(record, kind: kind) } }) { [weak self] in self?.useOfflineAfterRestore() }
+        runSaveOperation({ try store.locked { try store.restore(record, kind: kind) } },
+                         then: { [weak self] in self?.useOfflineAfterRestore() })
     }
 
     func restoreQuickCheckpoint(_ checkpoint: QuickCheckpoint) {
@@ -152,7 +168,8 @@ extension LauncherModel {
         alert.addButton(withTitle: L10n.key("Restore")); alert.addButton(withTitle: L10n.key("Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let store = saveStore
-        runSaveOperation({ try store.locked { try store.restoreCheckpoint(checkpoint) } }) { [weak self] in self?.useOfflineAfterRestore() }
+        runSaveOperation({ try store.locked { try store.restoreCheckpoint(checkpoint) } },
+                         then: { [weak self] in self?.useOfflineAfterRestore() })
     }
 
     func importGameSave() {
@@ -191,9 +208,9 @@ extension LauncherModel {
                 self.saveStatus = L10n.key("Saves changed. Refresh and try again."); return
             }
             var exported: URL?
-            self.runSaveOperation({ exported = try operation(parent) }) { [weak self] in
+            self.runSaveOperation({ exported = try operation(parent) }, then: { [weak self] in
                 if let exported { self?.saveStatus = L10n.format("Exported to %@", exported.path) }
-            }
+            })
         }
         // A sheet is scoped to this scene and does not block the accessibility
         // action/main run loop while the user selects a destination.

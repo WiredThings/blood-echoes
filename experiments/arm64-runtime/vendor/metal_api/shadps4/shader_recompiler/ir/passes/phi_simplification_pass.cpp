@@ -344,19 +344,28 @@ static void DeduplicateSccs(std::vector<PhiScc>& sccs) {
         bool queued{};
     };
     std::unordered_map<u64, SccGroup, std::identity> scc_groups;
+    std::vector<SccGroup*> group_order;
+    group_order.reserve(sccs.size());
     for (size_t scc_idx = 0; scc_idx < sccs.size(); ++scc_idx) {
         auto& scc = sccs[scc_idx];
         scc.ComputeStructureHash();
-        scc_groups[scc.hash].sccs.emplace_back(scc_idx);
+        auto [it, inserted] = scc_groups.try_emplace(scc.hash);
+        if (inserted) {
+            group_order.push_back(&it->second);
+        }
+        it->second.sccs.emplace_back(scc_idx);
     }
 
     std::vector<SccGroup*> worklist;
     worklist.reserve(scc_groups.size());
-    for (auto it = scc_groups.begin(); it != scc_groups.end(); ++it) {
-        auto& group = it->second;
-        if (group.sccs.size() > 1) {
-            worklist.push_back(&group);
-            group.queued = true;
+    // Structural hashes contain parent block addresses. They are lookup keys,
+    // not a scheduling order: hash bucket traversal varies with ASLR and can
+    // change which equivalent Phis survive and the subsequent ballot lowering.
+    // Map element references survive rehash; first SCC occurrence is stable.
+    for (auto* group : group_order) {
+        if (group->sccs.size() > 1) {
+            worklist.push_back(group);
+            group->queued = true;
         }
     }
 

@@ -50,11 +50,34 @@ class DeadlineTests(unittest.TestCase):
  def test_new_deadline_keeps_original_cumulative_qa_memory_policy(self):
   now=[0];sample=dict(locked=False,pressure=1,swap_mib=100)
   g=builder.Safety(SimpleNamespace(system=lambda:dict(sample)),lambda:None,MemoryPolicy,clock=lambda:now[0]);original=g.policy
-  with g.build_scope():g.check()
+  with g.build_scope():
+   now[0]=5;g.check()
   now[0]=builder.TOTAL_TIMEOUT+100;sample['swap_mib']=4300
   with self.assertRaisesRegex(builder.Stopped,'4GiB'):
    with g.build_scope():g.check()
   self.assertIs(g.policy,original)
+ def test_later_build_keeps_monotonic_policy_clock_after_nonzero_first_build(self):
+  now=[100.0];sample=dict(locked=False,pressure=1,swap_mib=100)
+  g=builder.Safety(SimpleNamespace(system=lambda:dict(sample)),lambda:None,MemoryPolicy,clock=lambda:now[0])
+  with g.build_scope():now[0]=105.0;g.check()
+  now[0]=1000.0
+  with g.build_scope():
+   g.check();self.assertEqual(g.policy.previous,900.0)
+   now[0]+=2;g.check();self.assertEqual(g.policy.previous,902.0)
+ def test_fast_growth_across_build_scopes_still_stops(self):
+  now=[0.0];sample=dict(locked=False,pressure=1,swap_mib=100)
+  g=builder.Safety(SimpleNamespace(system=lambda:dict(sample)),lambda:None,MemoryPolicy,clock=lambda:now[0]);now[0]=10
+  with g.build_scope():now[0]=11;sample['swap_mib']=700;g.check()
+  now[0]=12;sample['swap_mib']=1200
+  with self.assertRaisesRegex(builder.Stopped,'within5s'):
+   with g.build_scope():g.check()
+ def test_severe_duration_is_not_reset_between_builds(self):
+  now=[0.0];sample=dict(locked=False,pressure=1,swap_mib=100)
+  g=builder.Safety(SimpleNamespace(system=lambda:dict(sample)),lambda:None,MemoryPolicy,clock=lambda:now[0]);now[0]=1
+  with g.build_scope():now[0]=2;sample['pressure']=4;g.check()
+  now[0]=8
+  with self.assertRaisesRegex(builder.Stopped,'sustained5s'):
+   with g.build_scope():g.check()
 
 class LoadedCodeTests(unittest.TestCase):
  def setUp(self):

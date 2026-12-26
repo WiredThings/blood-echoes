@@ -2,11 +2,50 @@
 from pathlib import Path
 import copy,json,sys,tempfile,unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from compilation_domains import split_manifest,library_product_key,pso_schedule_identity,current_pso_schedule_identity,PSO_SCHEDULE_PROTOCOLS
+from compilation_domains import split_manifest,library_product_key,pso_schedule_identity,current_pso_schedule_identity,recipe_schedule_identity,PSO_SCHEDULE_PROTOCOLS,PSO_RECIPE_PROTOCOLS
 from local_metal_builder import derive_key,RECIPE,LIBRARY_RECIPE
 from warm_archive_manifest import make_manifest,prepare_startup_archive_policy
 
 class Domains(unittest.TestCase):
+ def test_recipe_contract_retains_native_proof_protocols_without_source_discovery(self):
+  tools={k:'a'*64 for k in PSO_SCHEDULE_PROTOCOLS};full=pso_schedule_identity(tools);recipe=recipe_schedule_identity(full)
+  self.assertEqual(set(recipe['files']),PSO_RECIPE_PROTOCOLS)
+  self.assertNotEqual(recipe['kind'],full['kind'])
+  for name in PSO_SCHEDULE_PROTOCOLS:
+   changed=pso_schedule_identity({**tools,name:'b'*64});self.assertNotEqual(full,changed)
+   if name in PSO_RECIPE_PROTOCOLS:self.assertNotEqual(recipe,recipe_schedule_identity(changed))
+   else:self.assertEqual(recipe,recipe_schedule_identity(changed))
+ def test_split_library_reader_not_producer_controls_the_warm_and_recipe_contracts(self):
+  from compilation_domains import METAL_LIBRARY_PRODUCER, METAL_LIBRARY_PROTOCOL
+  from quick_restart_preparation import gpu_preparation_contract
+  tools = {name:'a'*64 for name in PSO_SCHEDULE_PROTOCOLS | {METAL_LIBRARY_PROTOCOL}}
+  changed_producer = {**tools, METAL_LIBRARY_PRODUCER:'b'*64}
+  changed_reader = {**tools, METAL_LIBRARY_PROTOCOL:'b'*64}
+  warm = lambda selected: gpu_preparation_contract({'schema':1, 'runtime_tools':selected})
+  schedule = lambda selected: recipe_schedule_identity(pso_schedule_identity(selected))
+  self.assertEqual(warm(tools), warm(changed_producer))
+  self.assertEqual(schedule(tools), schedule(changed_producer))
+  self.assertNotEqual(warm(tools), warm(changed_reader))
+  self.assertNotEqual(schedule(tools), schedule(changed_reader))
+  self.assertNotIn(METAL_LIBRARY_PRODUCER, schedule(tools)['files'])
+  self.assertIn(METAL_LIBRARY_PROTOCOL, schedule(tools)['files'])
+  legacy = {name:sha for name,sha in tools.items() if name != METAL_LIBRARY_PROTOCOL}
+  self.assertNotEqual(warm(legacy), warm({**legacy, METAL_LIBRARY_PRODUCER:'b'*64}))
+  self.assertNotEqual(schedule(legacy), schedule(tools))
+  with self.assertRaises(ValueError):
+   recipe_schedule_identity(dict(pso_schedule_identity(tools), schema=1))
+ def test_catalogue_controller_is_only_full_batch_dependency_after_file_helpers_are_local(self):
+  tools={k:'a'*64 for k in PSO_SCHEDULE_PROTOCOLS};full=pso_schedule_identity(tools);before=recipe_schedule_identity(full)
+  changed=pso_schedule_identity({**tools,'launcher_game_catalog.py':'b'*64})
+  self.assertNotEqual(full,changed);self.assertEqual(before,recipe_schedule_identity(changed))
+  self.assertEqual(before['schema'],2);self.assertEqual(before['kind'],'per-recipe-input-protocols')
+  self.assertNotIn('launcher_game_catalog.py',before['files'])
+  changed=pso_schedule_identity({**tools,'recipe_preparation_schedule.py':'b'*64})
+  self.assertNotEqual(before,recipe_schedule_identity(changed))
+ def test_recipe_projection_rejects_unknown_incomplete_or_corrupt_contracts(self):
+  full=pso_schedule_identity({k:'a'*64 for k in PSO_SCHEDULE_PROTOCOLS})
+  for changed in [dict(full,schema=True),dict(full,schema=2),dict(full,kind='unknown'),dict(full,extra='future'),dict(full,files={}),dict(full,files={**full['files'],'incremental_file_hashes.py':'invalid'}),dict(full,files={**full['files'],'unknown.py':'a'*64})]:
+   with self.assertRaises(ValueError):recipe_schedule_identity(changed)
  def test_private_QA_uses_actual_protocol_identity_without_a_production_profile(self):
   with tempfile.TemporaryDirectory()as tmp:
    root=Path(tmp).resolve();tools={}
@@ -38,6 +77,16 @@ class Domains(unittest.TestCase):
   self.assertEqual(one['compilation_token'],two['compilation_token']);self.assertNotEqual(one['selection_token'],two['selection_token']);self.assertEqual(one,restored);self.assertEqual(two['selection_manifest']['game'],both['game']);self.assertFalse(two['artifact_authority'])
  def test_unrelated_settings_and_execution_options_are_only_launch_selection(self):
   before=split_manifest(self.manifest());changed=self.manifest();changed['game']['settings']['sha256']='e'*64;changed['options']['BB_MTL_PRECISE_RESIDENCY']='0';after=split_manifest(changed);self.assertEqual(before['compilation_token'],after['compilation_token']);self.assertNotEqual(before['selection_token'],after['selection_token'])
+ def test_guest_freshness_controls_preserve_gpu_compile_domain_and_remain_provenance(self):
+  base=self.manifest();before=split_manifest(base)
+  for flag in ['BB_GUEST_HOOKS','BB_LAYER_READ_TRAPS']:
+   selected=[]
+   for value in ['0','1']:
+    changed=copy.deepcopy(base);changed['options'][flag]=value;after=split_manifest(changed)
+    self.assertEqual(before['compilation_token'],after['compilation_token'])
+    self.assertEqual(after['selection_manifest']['execution_options'][flag],value)
+    self.assertNotIn(flag,after['unclassified_options']);selected.append(after['selection_token'])
+   self.assertNotEqual(*selected)
  def test_actual_compiler_abi_or_source_affecting_options_still_invalidate(self):
   base=self.manifest();before=split_manifest(base)['compilation_token']
   for mutate in [lambda m:m['translator']['gpu_library'].update(sha256='d'*64),lambda m:m['profile'].update(profile_abi='changed'),lambda m:m['options'].update(BB_MTL_VERTEX_MATH='0')]:

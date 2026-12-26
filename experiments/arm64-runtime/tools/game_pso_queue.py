@@ -2,6 +2,7 @@
 from pathlib import Path
 import fcntl,hashlib,json,os,re,sqlite3,stat,time,uuid
 from game_pso_progress_identity import input_identity,execution_identity
+from game_pso_admission import local_inputs_ready, local_preparation_ready, strict_lookup_ready
 MAX_LINE=256*1024
 PAGE_MAX=64
 PREVIEW_MAX=64
@@ -33,33 +34,6 @@ def fingerprint(path,check):
   b=os.fstat(fd);need((a.st_dev,a.st_ino,a.st_size,a.st_mtime_ns)==(b.st_dev,b.st_ino,b.st_size,b.st_mtime_ns),'manifest changed while fingerprinting')
   return h.hexdigest()
  finally:os.close(fd)
-
-def local_inputs_ready(row):
- """Current Local function/descriptor graph; not PSO success or old-cache trust."""
- w=row.get('worker',{});c=w.get('artifact_counts',{});fs=w.get('functions',[]);events=row.get('artifact_events',[])
- if type(w.get('allow_compile'))is not bool:return False
- if not isinstance(c,dict)or any(type(c.get(k,0))is not int or c.get(k,0)<0 for k in('attempts','hits','built','deferred','failed','critical','unavailable','compile_attempts')):return False
- n=c.get('attempts',0)
- if n<=0 or not isinstance(events,list)or len(events)!=n or sum(c.get(k,0)for k in('hits','built','deferred'))!=n:return False
- if w.get('allow_compile')is False and(c.get('built',0)or c.get('compile_attempts',0)):return False
- if (w.get('source_fallback')is not False or not isinstance(fs,list)or not 0<len(fs)<=6 or
-     not isinstance(events,list)or not events or not isinstance(c,dict)or
-     any(c.get(k,0)for k in('failed','critical','unavailable'))):return False
- def h(v):return isinstance(v,str)and re.fullmatch('[0-9a-f]{64}',v)
- if not all(isinstance(f,dict)and f.get('actual_route')=='local-metallib'and h(f.get('identity'))for f in fs):return False
- return all(isinstance(e,dict)and type(e.get('state'))is int and e['state']in(1,2,3)and (h(e.get('archive_sha256'))if e['state']in(1,2)else e.get('archive_sha256','')=='')and h(e.get('key'))and h(e.get('descriptor'))and h(e.get('primary'))and
-    e.get('primary_route')==2 and ((e.get('fragment_route')==0 and e.get('fragment')=='')or(e.get('fragment_route')==2 and h(e.get('fragment'))))for e in events)
-
-def local_preparation_ready(row,ready):
- try:return bool(ready(row))and local_inputs_ready(row)
- except (KeyError,TypeError,ValueError,AttributeError):return False
-
-def strict_lookup_ready(row,ready):
- if not local_preparation_ready(row,ready):return False
- w=row['worker'];c=w['artifact_counts'];n=c.get('attempts',0)
- return (w.get('allow_compile')is False and type(n)is int and n>0 and
-   all(type(c.get(k))is int for k in('hits','built','compile_attempts'))and c['hits']==n and c['built']==c['compile_attempts']==0 and
-   len(row['artifact_events'])==n and all(e['state']==1 for e in row['artifact_events']))
 
 def verified_completion_schedule(report):
  """A completed current queue, including newly built native recipes.
@@ -253,6 +227,11 @@ class Queue:
   seq=self.get('visit_sequence')+1;self.put('visit_sequence',seq);self._sql('UPDATE units SET last_visit=? WHERE id=?',(seq,item['id']));self.db.commit()
  def terminal_final(self,item,cycle,run,state):
   self._sql('UPDATE phase_units SET final_run=?,final_state=? WHERE id=? AND cycle=?',(run,state,item['id'],cycle['id']));self.db.commit()
+ def discard_current_provisional(self,cycle,run):
+  # A current-call strict result can be retained only inside its unchanged
+  # environment interval. Older process results and failed intervals still
+  # enter the original final native pass; never turn these rows into authority.
+  self._sql("UPDATE phase_units SET final_run='',final_state='' WHERE cycle=? AND final_run=?",(cycle['id'],run));self.db.commit()
  def total(self):return self._sql('SELECT COUNT(*) FROM units WHERE active=1').fetchone()[0]
  def hint_count(self):return self._sql('SELECT COUNT(*) FROM units WHERE active=1 AND ready_hint=1').fetchone()[0]
  def close(self):
@@ -276,7 +255,8 @@ def run_manifest(manifest,*,progress_root,context,execute,prepare_phase,check,re
  report=dict(schema=1,progress_schema=2,orchestration_schema=1,status='partial',completed=0,deferred=0,rejected=0,protection_stops=0,recorded=0,current_context_sha256=digest(context),
    verified_artifact_hits=0,collection_strict_hits=0,strict_lookup_attempts=0,visited=0,work_units=0,collected=0,provisional_native=0,provisional_artifact_hits=0,source_late_deferred=0,
    events_preview=[],event_count=0,max_page_items=0,initial_local_calls=0,final_local_calls=0,warm_fast_path=False,
-   full_manifest_preparation_verified=False,required_preparation_complete=False,state_is_artifact_authority=False,scheduled_reused=0)
+   full_manifest_preparation_verified=False,required_preparation_complete=False,state_is_artifact_authority=False,scheduled_reused=0,
+   resumed_strict_lookup_reuses=0)
  def guard():
   check()
   if clock()-start>=seconds:raise Deferred('preparation time budget')
@@ -297,9 +277,14 @@ def run_manifest(manifest,*,progress_root,context,execute,prepare_phase,check,re
   need(kind in coverage and isinstance(outcome,str)and re.fullmatch('[0-9a-f]{64}',outcome),'current verified outcome binding')
   coverage[kind]+=1
   bindings.update(canonical([item['id'],execution_identity(item['unit']),kind,outcome])+b'\n')
+ # For large selected jobs the bounded preview is incomplete. Bind every
+ # actual returned row, in execution order, to the private worker log. This
+ # digest is in-memory only and cannot be supplied by an old progress DB.
+ outcome_digest=hashlib.sha256()
  def call(item,p,allow):
   nonlocal ordinal,active
   guard();active=item;ordinal+=1;row=execute(item['unit'],p,allow,ordinal)
+  if phase=='prepare':outcome_digest.update(canonical(row)+b'\n')
   if row.get('exit')in(70,79):raise Stopped('native worker protection/interruption')
   w=row.get('worker')
   if row.get('exit')!=0 or not isinstance(w,dict):raise Rejected('native worker rejected or malformed result')
@@ -326,13 +311,20 @@ def run_manifest(manifest,*,progress_root,context,execute,prepare_phase,check,re
  try:
   queue=Queue(manifest,progress_root,context,guard);queue.index();cycle,fresh=queue.begin_cycle(phase,run)
   report.update(job_id=queue.job,manifest_sha256=queue.manifest_sha,index_complete=True,manifest_records=queue.get('records'),policy_eligible_records=queue.get('eligible'),index_rejected=queue.get('rejected'),policy_excluded=queue.get('excluded'),exact_duplicates=queue.get('duplicates'),conflicting_uids=queue.get('conflicts'),cycle_id=cycle['id'],resumed_collection=not fresh)
-  initial={};initial_anchor={};record_open=False
+  initial={};initial_anchor={};record_open=False;resumed_anchor=None
   if queue.total()==0:queue.set_stage(cycle,'done')
   if cycle['stage']=='collect':
    initial_started=False
    def collected(item,state,row=None):
     queue.collect(item,cycle,state,row);report['collected']+=1
-    if state=='provisional':report['collection_strict_hits']+=1
+    if state=='provisional':
+     report['collection_strict_hits']+=1
+     if not fresh and initial_anchor.get('status')=='environment-captured':
+      # This is a real strict native lookup from THIS invocation, not a
+      # previous queue hint. It remains provisional until the entire current
+      # environment interval closes, exactly like the normal final pass.
+      queue.provisional_final(item,cycle,run,row)
+      report['provisional_native']+=1;report['provisional_artifact_hits']+=1
     event(item,'collected-'+state)
     if state=='rejected':finish(item,'rejected')
     elif phase=='record':finish(item,'deferred',recorded=True)
@@ -384,25 +376,40 @@ def run_manifest(manifest,*,progress_root,context,execute,prepare_phase,check,re
     scheduled=queue.phase_count(cycle,'scheduled')
     if scheduled==queue.total()and scheduled>0:queue.set_stage(cycle,'done')
     all_strict=queue.phase_count(cycle,'provisional')+scheduled==queue.total()and queue.total()>0
-    if fresh and all_strict and not record_open and initial_anchor.get('status')=='environment-captured':
+    if all_strict and not record_open and initial_anchor.get('status')=='environment-captured':
      proof=local('verify');report['warm_environment_verification']=proof
      if proof.get('status')=='environment-verified'and proof.get('environment_identity')==initial_anchor.get('environment_identity'):
-      report['warm_fast_path']=True;commit('warm');report['verified_artifact_hits']=report['completed']-report['scheduled_reused'];queue.set_stage(cycle,'done')
+      if fresh:
+       report['warm_fast_path']=True;commit('warm');report['verified_artifact_hits']=report['completed']-report['scheduled_reused'];queue.set_stage(cycle,'done')
+      else:
+       # Only the lookups actually performed under this captured interval
+       # avoid a second native call. Prior-process provisional rows still run
+       # below, followed by one final verification over the whole interval.
+       resumed_anchor=initial_anchor
+       report['resumed_strict_lookup_reuses']=report['provisional_native']
+    if resumed_anchor is None and report['provisional_native']:
+     queue.discard_current_provisional(cycle,run)
+     report['provisional_native']=report['provisional_artifact_hits']=0
     if cycle['stage']!='done':queue.set_stage(cycle,'build')
   if cycle['stage']in('build','prepare'):
-   # Exactly one post-collection builder call per invocation, never per page.
-   work_guard();report['final_local_calls']+=1;final=local('prepare');report['final_local']=final
+   # At most one post-collection builder call, never per page. A retained
+   # strict-only interval already prepared and verified its environment above.
+   work_guard()
+   if resumed_anchor is None:
+    report['final_local_calls']+=1;final=local('prepare');report['final_local']=final
+   else:final=initial
    if final.get('status')!='prepared':
     while True:
      guard();unready=queue.phase_page(cycle,run,page_size,'prepare')
      if not unready:break
      for item in unready:queue.terminal_final(item,cycle,run,'deferred');finish(item,'deferred')
     raise Pending('final local libraries unavailable; disk collection retained')
-   anchor=local('snapshot');queue.set_stage(cycle,'prepare')
+   anchor=local('snapshot')if resumed_anchor is None else resumed_anchor;queue.set_stage(cycle,'prepare')
    while True:
     guard();page=queue.phase_page(cycle,run,page_size,'prepare')
     if not page:break
     report['max_page_items']=max(report['max_page_items'],len(page))
+    if phase=='prepare':report['prepare_pages']=report.get('prepare_pages',0)+1
     for item in page:
      work_guard();report['work_units']+=1;active=item
      try:
@@ -413,7 +420,12 @@ def run_manifest(manifest,*,progress_root,context,execute,prepare_phase,check,re
        event(item,'native-ready-provisional')
       else:
        state='rejected'if row['worker'].get('artifact_counts',{}).get('failed',0)else'deferred'
-       if not local_inputs_ready(row):report['source_late_deferred']+=1
+       if not local_inputs_ready(row):
+        report['source_late_deferred']+=1
+        # In-memory scheduling only. A retry still requires a fresh complete
+        # preparation pass, including every previously successful native unit.
+        if phase=='prepare' and report['manifest_records']<=8192:
+         report.setdefault('source_late_recipes',[]).append(item['unit']['recipe_blob_identity'])
        queue.terminal_final(item,cycle,run,state);finish(item,state,row=row)
      except (Rejected,ValueError,OSError)as error:
       queue.terminal_final(item,cycle,run,'rejected');finish(item,'rejected');event(item,'prepare-rejection',error=str(error)[:512])
@@ -444,6 +456,7 @@ def run_manifest(manifest,*,progress_root,context,execute,prepare_phase,check,re
    # can manufacture this record; incomplete/interrupted runs have no coverage.
    proof=report.get('warm_environment_verification',{})if report['warm_fast_path']else report.get('final_environment_verification',{})
    if report['required_preparation_complete']and proof.get('status')=='environment-verified':
+    if phase=='prepare':report['prepare_outcomes_sha256']=outcome_digest.hexdigest()
     body=dict(schema=1,kind='current-verified-required-queue',manifest_sha256=queue.manifest_sha,
         job_id=queue.job,cycle_id=cycle['id'],context_sha256=digest(context),environment_identity=proof.get('environment_identity'),
         required=queue.total(),**coverage,bindings_sha256=bindings.hexdigest(),artifact_authority=False)

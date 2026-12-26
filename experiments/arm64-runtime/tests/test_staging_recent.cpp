@@ -10,6 +10,17 @@ struct Block {std::uint64_t last_used_frame{},pending_tick{};};
 int main() {
  using namespace BbStagingRecent;
  std::vector<Block> blocks{{3,0},{8,0},{8,0},{1,0}};std::vector<std::size_t> tried;
+ struct ReadCounter {
+  const std::vector<Block>& data;
+  mutable unsigned reads=0;
+  std::size_t size()const{return data.size();}
+  const Block& operator[](std::size_t i)const{++reads;return data[i];}
+ };
+ ReadCounter counted{blocks};
+ auto first=Try(counted,2,[](std::size_t i)->std::optional<std::uint64_t>{
+  assert(i==2);return 0;
+ });
+ assert(first&&first->index==2&&first->offset==0&&counted.reads==0);
  auto no=[&](auto i)->std::optional<std::uint64_t>{tried.push_back(i);return {};};
  assert(!Try(blocks,0,no));assert((tried==std::vector<std::size_t>{0,1,2,3}));
  tried.clear();assert(!Try(blocks,3,no));assert((tried==std::vector<std::size_t>{3,1,2,0}));

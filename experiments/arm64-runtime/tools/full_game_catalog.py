@@ -171,7 +171,7 @@ class Scanner:
   self.streams={x:(out/(x+'.jsonl')).open('w')for x in ['files','resources','programs','models','partial-pipelines','errors','gaps']}
   self.exts=collections.Counter();self.bytes=0;self.reuse=0
   self.products=products;self.source_files=source_files;self._recording=None;self._recording_bytes=0;self._emitted_partials=set()
- def emit(self,kind,row):
+ def emit(self,kind,row,*,cached=False):
   if self._recording is not None:
    self._recording_bytes+=len(json.dumps(row,ensure_ascii=False,separators=(',',':')).encode())+len(kind)+16
    if self._recording_bytes<=3*1024*1024:self._recording.append([kind,row])
@@ -179,9 +179,10 @@ class Scanner:
   if kind=='partial-pipelines':
    if row['id']in self._emitted_partials:return
    self._emitted_partials.add(row['id'])
-  # Iterencode avoids constructing an extra expanded model-sized JSON string.
+  # A verified Products row is bounded by MAX_ROW, including all nested rows.
+  # Use the C encoder for that bounded replay; fresh model records stay streamed.
   encoder=json.JSONEncoder(ensure_ascii=False,separators=(',',':'))
-  for piece in encoder.iterencode(row):self.streams[kind].write(piece)
+  for piece in encoder.iterencode(row,_one_shot=cached):self.streams[kind].write(piece)
   self.streams[kind].write('\n')
  def error(self,path,error):
   row=dict(path=path,error=str(error))
@@ -311,7 +312,7 @@ class Scanner:
    if saved is not None:
     need(set(saved)=={'state','rows'},'cached resource metadata fields')
     for kind,row in saved['rows']:
-     need(kind in self.streams,'cached resource stream');self.emit(kind,row)
+     need(kind in self.streams,'cached resource stream');self.emit(kind,row,cached=True)
     self.merge_file(saved['state'])
    else:
     # Run the SAME reader methods with file-local accounting. This makes each

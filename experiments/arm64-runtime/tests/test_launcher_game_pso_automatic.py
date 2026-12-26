@@ -96,7 +96,7 @@ class Entry(unittest.TestCase):
 
     def test_deferred_candidate_scan_keeps_verified_capture_but_does_not_run_modules(self):
         self.component['automatic_capture_schema']=1
-        capture={'BB_FETCH_CAPTURE_ROOT':str(self.gpu/'automatic-game-inputs/runtime'),
+        capture={'BB_FETCH_CAPTURE_ROOT':str(self.gpu/('automatic-game-inputs/runtime-'+'b'*64)),
                  'BB_FETCH_CAPTURE_GAME_ROOT':str(self.game)}
         def incomplete(**kw):
             result=self.candidates(**kw);result['complete']=False;return result
@@ -107,12 +107,12 @@ class Entry(unittest.TestCase):
         self.assertNotIn('modules',[name for name,_ in self.calls])
 
     def completed_static_context(self):
-        from launcher_game_catalog import output_receipt,write_json
+        from launcher_game_catalog import write_json
+        from test_launcher_game_catalog import authored_capture_ready
         cache=self.gpu/'automatic-game-inputs';generation=cache/('c'*64);generation.mkdir(parents=True)
         game=cache/'source-views'/('d'*64)/'view';game.mkdir(parents=True);game.chmod(0o500)
         write_json(game.parent/'READY.json',dict(schema=1,identity='d'*64,proof=dict(authored=True)))
-        (generation/'catalog.json').write_text('{}');(generation/'static-program-index.jsonl').write_text('authored static index\n')
-        write_json(generation/'READY.json',dict(schema=1,identity='c'*64,files=output_receipt(generation)))
+        authored_capture_ready(generation,'c'*64,index='authored static index\n')
         return dict(generation=generation,identity='c'*64,game_root=game,catalog=generation/'catalog.json',
                     index=generation/'static-program-index.jsonl',cache_root=cache,report=dict(status='indexed'))
 
@@ -174,8 +174,10 @@ class HealthPolling(unittest.TestCase):
         self.now=5.102
         with self.assertRaisesRegex(RuntimeError,'severe pressure sustained5s'):self.guard.check()
     def test_swap_growth_and_unknown_samples_keep_original_rejection(self):
-        self.sample['swap_mib']=2049
-        with self.assertRaisesRegex(RuntimeError,'2GiB'):self.guard.check(force=True)
+        self.sample['swap_mib']=1025
+        with self.assertRaisesRegex(RuntimeError,'1GiB.*5s'):self.guard.check(force=True)
+        self.now=5.101;self.sample['swap_mib']=4097
+        with self.assertRaisesRegex(RuntimeError,'4GiB'):self.guard.check(force=True)
         self.sample['pressure']=3
         with self.assertRaisesRegex(ValueError,'pressure'):self.guard.check(force=True)
     def test_clock_reversal_is_rejected_even_with_coalescing(self):

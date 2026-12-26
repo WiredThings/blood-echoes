@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-struct UIModStatus: Decodable, Equatable {
+struct UIModStatus: Codable, Equatable {
     var folderValid = false
     var enabled = false
     var managed = false

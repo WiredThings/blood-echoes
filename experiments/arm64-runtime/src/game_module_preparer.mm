@@ -2,6 +2,7 @@
 // CPU-only, owned GCN retranslation. No Device, old Info/SRT reader or runtime cache.
 #include "preparation_json.h"
 #include "preparation_runtime_paths.h"
+#include "gpu_preparation/worker_code_identity.h"
 #include "static_variant_spirv.h"
 #include "static_variant_native.h"
 #include <algorithm>
@@ -29,7 +30,12 @@
 #include "video_core/pipeline_cache_core_types.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #if defined(BB_WITH_OWNED_COMPANION_CONSUMER)
-#include "fetch_compile_producer.h"
+#include "gpu_preparation/fetch_receipt_replay.h"
+
+extern "C" __attribute__((used, visibility("default"))) unsigned char
+bb_catalogue_scoped_source_v1() {
+ return 1;
+}
 #endif
 namespace {
 using Json=PreparationJson::Value;namespace fs=std::filesystem;
@@ -40,6 +46,25 @@ void Signal(int){interrupted=1;}
 void Need(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 void Stop(){Need(!interrupted,"preparation interrupted");}
 bool Child(const fs::path& p,const fs::path& root){auto r=p.lexically_relative(root);return !r.empty()&&r!="."&&!r.is_absolute()&&*r.begin()!="..";}
+fs::path OwnedCompilerImage(){
+ Dl_info image{};
+ Need(dladdr(reinterpret_cast<const void*>(&Shader::CompileOwnedToSpirv),&image)&&image.dli_fname,
+      "actual owned compiler image");
+ return fs::canonical(image.dli_fname);
+}
+std::optional<fs::path> ModuleRendererProvenance(){
+ const auto&admission=BbBundledRuntime::Actual();
+ #if defined(BB_MODULE_STATIC_COMPILER) && BB_MODULE_STATIC_COMPILER
+ const auto producer=BbBundledRuntime::AdmittedStaticModuleRenderer();
+ Need(producer&&admission&&admission->role==BbBundledRuntime::Role::ModuleWorker&&
+      OwnedCompilerImage()==admission->executable,"actual standalone module worker code required");
+ return producer;
+ #else
+ Need(!admission||admission->runtime.contains("bin/gpu-metal-arm64/libbbgpu.dylib"),
+      "legacy module worker cannot use standalone linkage");
+ return std::nullopt;
+ #endif
+}
 void Directory(const fs::path& p){struct stat st{};Need(p.is_absolute()&&fs::canonical(p)==p&&lstat(p.c_str(),&st)==0&&S_ISDIR(st.st_mode)&&st.st_uid==getuid(),"owned canonical directory required");}
 bool Same(const struct stat&a,const struct stat&b){return a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_size==b.st_size&&a.st_mtimespec.tv_sec==b.st_mtimespec.tv_sec&&a.st_mtimespec.tv_nsec==b.st_mtimespec.tv_nsec;}
 std::vector<u8> Read(const fs::path& p,size_t maximum,const std::string& expected={}){
@@ -59,7 +84,7 @@ u32 Word(const std::vector<u8>&b,size_t at){Need(at+4<=b.size(),"header extent")
 // original StageSpecialization reader. Reject container bombs before allocation.
 // Validate raw booleans and array discriminators before the original reader
 // creates typed RuntimeInfo/specialization objects. Never inspect inactive unions.
-void RuntimeEnvelope(const std::vector<u8>& b,bool geometry,bool projection) {
+void RuntimeEnvelope(const std::vector<u8>& b,bool geometry,bool projection,bool tessellation) {
  constexpr size_t r=sizeof(Shader::Backend::Bindings),h=r+offsetof(Shader::RuntimeInfo,hw),w=r+offsetof(Shader::RuntimeInfo,sw),prop=r+offsetof(Shader::RuntimeInfo,props);
  Need(b.size()>=r+sizeof(Shader::RuntimeInfo),"runtime raw extent");
  const auto flag=[&](size_t at){Need(b.at(at)<=1,"runtime raw boolean");};
@@ -68,8 +93,11 @@ void RuntimeEnvelope(const std::vector<u8>& b,bool geometry,bool projection) {
       ((hw==u32(Shader::HwStage::Vertex)||hw==u32(Shader::HwStage::Export))&&sw==u32(Shader::SwStage::Vertex))||
       (hw==u32(Shader::HwStage::Fragment)&&sw==u32(Shader::SwStage::Fragment))||
       (projection&&hw==u32(Shader::HwStage::Local)&&sw==u32(Shader::SwStage::Vertex))||
-      (geometry&&hw==u32(Shader::HwStage::Geometry)&&sw==u32(Shader::SwStage::Geometry)),"runtime plain stage discriminators");
+      (geometry&&hw==u32(Shader::HwStage::Geometry)&&sw==u32(Shader::SwStage::Geometry))||
+      (tessellation&&((hw==u32(Shader::HwStage::Hull)&&sw==u32(Shader::SwStage::TessellationControl))||
+                     (hw==u32(Shader::HwStage::Vertex)&&sw==u32(Shader::SwStage::TessellationEval)))),"runtime plain stage discriminators");
  Need(geometry==(hw==u32(Shader::HwStage::Geometry)),"geometry schema and stage must match");
+ Need(tessellation==(sw==u32(Shader::SwStage::TessellationControl)||sw==u32(Shader::SwStage::TessellationEval)),"tessellation schema and stage must match");
  if(projection)Need((hw==u32(Shader::HwStage::Vertex)||hw==u32(Shader::HwStage::Local))&&sw==u32(Shader::SwStage::Vertex),"projection VS/Local stage domain");
  if(sw==u32(Shader::SwStage::Vertex)) {
   using T=Shader::SwVertexRuntimeInfo;flag(w+offsetof(T,tess_emulated_primitive));
@@ -77,6 +105,15 @@ void RuntimeEnvelope(const std::vector<u8>& b,bool geometry,bool projection) {
   for(auto at:{offsetof(T,vertex_sgpr_offset),offsetof(T,instance_sgpr_offset)}){
    u16 reg;memcpy(&reg,b.data()+w+at,sizeof(reg));Need(reg==0||(reg>=base&&reg-base<16),"runtime vertex indirect SGPR range");
   }
+ }
+ if(sw==u32(Shader::SwStage::TessellationControl)){
+  using T=Shader::SwTessControlRuntimeInfo;flag(w+offsetof(T,offchip_lds_enable));
+  Need(Word(b,w+offsetof(T,tess_type))<=u32(AmdGpu::TessellationType::Quad),"runtime TCS tessellation enum");
+ }else if(sw==u32(Shader::SwStage::TessellationEval)){
+  using T=Shader::SwTessEvalRuntimeInfo;
+  Need(Word(b,w+offsetof(T,tess_type))<=u32(AmdGpu::TessellationType::Quad)&&
+       Word(b,w+offsetof(T,tess_topology))<=u32(AmdGpu::TessellationTopology::TriangleCcw)&&
+       Word(b,w+offsetof(T,tess_partitioning))<=u32(AmdGpu::TessellationPartitioning::FracEven),"runtime TES tessellation enums");
  }
  using Props=Shader::RuntimeInfo::Properties;
  for(auto at:{offsetof(Props,fp_denorm_mode32),offsetof(Props,fp_denorm_mode16_64),offsetof(Props,fp_round_mode32),offsetof(Props,fp_round_mode16_64)})Need(Word(b,prop+at)<=3,"runtime FP mode enum");
@@ -88,7 +125,7 @@ void RuntimeEnvelope(const std::vector<u8>& b,bool geometry,bool projection) {
  } else if(hw==u32(Shader::HwStage::Vertex)){
   using T=Shader::HwVertexRuntimeInfo;
   for(auto at:{offsetof(T,emulate_depth_negative_one_to_one),offsetof(T,clip_disable),offsetof(T,motion_vectors)})flag(h+at);
-  flag(w+offsetof(Shader::SwVertexRuntimeInfo,tess_emulated_primitive));
+  if(sw==u32(Shader::SwStage::Vertex))flag(w+offsetof(Shader::SwVertexRuntimeInfo,tess_emulated_primitive));
   Need(Word(b,h+offsetof(T,num_outputs))<=3,"runtime VS output count");
   for(size_t i=0;i<12;++i)Need(b.at(h+offsetof(T,outputs)+i)<=u8(Shader::Output::ClipDist7),"runtime VS output enum");
  } else if(hw==u32(Shader::HwStage::Geometry)) {
@@ -105,6 +142,8 @@ void RuntimeEnvelope(const std::vector<u8>& b,bool geometry,bool projection) {
   Need(projection&&stride>0&&stride<=4096&&stride%4==0,"projection Local stride");
  } else if(hw==u32(Shader::HwStage::Export)) {
   Need(Word(b,h+offsetof(Shader::HwExportRuntimeInfo,vertex_data_size))<=4096,"runtime export vertex extent");
+ } else if(hw==u32(Shader::HwStage::Hull)){
+  Need(tessellation&&sw==u32(Shader::SwStage::TessellationControl),"owned Hull stage domain");
  } else {
   using T=Shader::HwFragmentRuntimeInfo;using I=T::PsInput;
   const auto n=Word(b,h+offsetof(T,num_inputs));Need(n<=32,"runtime FS input count");
@@ -116,8 +155,8 @@ void RuntimeEnvelope(const std::vector<u8>& b,bool geometry,bool projection) {
   Need(Word(b,h+offsetof(T,z_export_format))<=u32(AmdGpu::ShaderExportFormat::ABGR_32),"runtime depth export enum");
  }
 }
-void SpecEnvelope(const std::vector<u8>& b,bool geometry,bool projection) {
- RuntimeEnvelope(b,geometry,projection);
+void SpecEnvelope(const std::vector<u8>& b,bool geometry,bool projection,bool tessellation=false) {
+ RuntimeEnvelope(b,geometry,projection,tessellation);
  size_t at=sizeof(Shader::Backend::Bindings)+sizeof(Shader::RuntimeInfo);
  const auto take=[&](size_t n){Need(at<=b.size()&&n<=b.size()-at,"spec allocation envelope");auto*p=b.data()+at;at+=n;return p;};
  const auto count=[&](){uint64_t n;memcpy(&n,take(8),8);return n;};
@@ -224,6 +263,11 @@ Shader::FetchCompileProjection Projection(const Json&p,const fs::path&root,size_
 }
 #if defined(BB_WITH_OWNED_COMPANION_CONSUMER)
 std::string DigestText(const BbFetchStore::Digest&d){constexpr char h[]="0123456789abcdef";std::string s;for(auto x:d){s+=h[x>>4];s+=h[x&15];}return s;}
+BbFetchStore::Digest DigestValue(const std::string&text){
+ Need(Metal::FunctionIdentity::Hex(text),"exact captured compiler digest required");BbFetchStore::Digest value{};
+ const auto digit=[](char c){return c<='9'?c-'0':c-'a'+10;};
+ for(size_t i=0;i<value.size();++i)value[i]=u8((digit(text[2*i])<<4)|digit(text[2*i+1]));return value;
+}
 std::string ProgramText(u64 value){char text[17];snprintf(text,sizeof(text),"%016llx",static_cast<unsigned long long>(value));return text;}
 const char* HwText(Shader::HwStage stage){switch(stage){case Shader::HwStage::Vertex:return "vertex";case Shader::HwStage::Export:return "export";case Shader::HwStage::Local:return "local";default:throw std::runtime_error("owned companion hardware stage");}}
 Json CompanionFacts(const BbFetchCompanion::Companion&c){
@@ -232,8 +276,9 @@ Json CompanionFacts(const BbFetchCompanion::Companion&c){
  return Json{{"companion_key",BbFetchCompanion::Key(c)},{"input_integrity_sha256",DigestText(c.record.expected.environment.compile_inputs)},{"program_hash",ProgramText(a.program_hash)},{"hardware_stage",HwText(c.input.hw_stage)},{"logical_stage","vertex"},{"permutation",a.permutation},{"permutation_hash",ProgramText(a.permutation_hash)},{"reference_origin",a.reference_origin},{"canonical_spec_sha256",DigestText(BbCpuCache::Hash(a.canonical_spec))},{"code_sha256",DigestText(c.record.expected.code_sha256)},{"observed_spirv_sha256",DigestText(BbFetchStore::WordDigest(c.observed_spirv))},{"observed_spirv_bytes",c.observed_spirv.size()*4}};
 }
 bool CompanionKind(const Json&p){return p.at("kind")=="owned-fetch-companion-inventory"||p.at("kind")=="owned-fetch-companion-module-input";}
-int PrepareCompanion(const Json&p,const fs::path&root,const fs::path&output,std::span<const u8>raw,Json&result){
- Need(p.at("packet_schema")==1&&p.at("candidate_only")==true&&p.at("runtime_cache_import_allowed")==false&&p.at("native_info_srt_allowed")==false,"typed companion packet policy");
+int PrepareCompanion(const Json&p,const fs::path&root,const fs::path&output,
+                     std::span<const u8>raw,Json&result,const std::optional<fs::path>&producer){
+ Need((p.at("packet_schema")==1||p.at("packet_schema")==2)&&p.at("candidate_only")==true&&p.at("runtime_cache_import_allowed")==false&&p.at("native_info_srt_allowed")==false,"typed companion packet policy");
  const auto constraints=p.at("constraints");Need(constraints.at("guest_dereference_allowed")==false&&constraints.at("old_walker_execution_allowed")==false&&constraints.at("final_runtime_import_allowed")==false&&constraints.at("require_association")==true,"typed companion ownership policy");
  const fs::path store_root=p.at("companion_root").get<std::string>(),game=p.at("game_root").get<std::string>();Directory(store_root);Directory(game);
  const char*selected=getenv("BB_GPU_USER_DIR");Need(selected&&*selected,"selected companion GPU root");const fs::path gpu=selected;Directory(gpu);
@@ -243,21 +288,53 @@ int PrepareCompanion(const Json&p,const fs::path&root,const fs::path&output,std:
   Need(Child(gpu,fs::path(Shared)/"state")&&Child(store_root,gpu/"automatic-game-inputs"),"companion store stays below selected owned GPU");
   Need(Child(game,fs::path(Shared).parent_path()),"isolated effective game source required");
  }
- Dl_info image{};Need(dladdr(reinterpret_cast<const void*>(&Shader::CompileOwnedToSpirv),&image)&&image.dli_fname,"actual owned compiler image");
- const fs::path library=fs::canonical(image.dli_fname);Need(library.filename().string().starts_with("libbbgpu")&&p.at("selected_backend")==library.string(),"companion actual compiler DSO identity");
- auto receipt=BbFetchCapture::VerifyPreparationReceipt(store_root,game,library);size_t total=0;const auto profile=Profile(Reference(p.at("profile"),root,total));auto source=BbFetchCapture::SourceForReceipt(receipt,profile);Need(source.require_association,"complete actual association required");
+ const fs::path library=producer?*producer:OwnedCompilerImage();
+ Need(library.filename().string().starts_with("libbbgpu")&&p.at("selected_backend")==library.string(),
+      "companion actual renderer provenance identity");
+ const bool replay=p.at("packet_schema")==2;const auto replay_policy=replay?p.at("source_replay"):Json{};
+ fs::path current_root=store_root;std::string old_receipt_sha,current_receipt_sha;
+ if(replay){
+  Need(replay_policy.at("schema")==1,"captured source replay policy version");
+  current_root=replay_policy.at("current_companion_root").get<std::string>();Directory(current_root);
+  if(roots)roots->Companion(current_root,game);
+  else Need(Child(current_root,gpu/"automatic-game-inputs"),"current replay registry outside selected owned GPU");
+  const auto admission=p.at("automatic_preparation");
+  Need(current_root==gpu/"automatic-game-inputs"/("runtime-"+admission.at("cohort").get<std::string>()),"actual current replay cohort registry required");
+  old_receipt_sha=replay_policy.at("producer_receipt_sha256").get<std::string>();current_receipt_sha=replay_policy.at("current_receipt_sha256").get<std::string>();
+  Need(Metal::FunctionIdentity::Hex(old_receipt_sha)&&Metal::FunctionIdentity::Hex(current_receipt_sha),"exact original and current receipt identities required");
+  const Json exact_policy{{"schema",1},{"producer_receipt_sha256",old_receipt_sha},
+   {"producer_compiler_sha256",replay_policy.at("producer_compiler_sha256").get<std::string>()},
+   {"current_companion_root",replay_policy.at("current_companion_root").get<std::string>()},
+   {"current_receipt_sha256",current_receipt_sha}};
+  Need(replay_policy==exact_policy,"complete captured source replay policy");
+  Read(store_root/"fetch-producer.receipt",160+32768*48,old_receipt_sha);Read(current_root/"fetch-producer.receipt",160+32768*48,current_receipt_sha);
+ }
+ // The current registry uses the actual renderer's capture SHA. Legacy
+ // workers load it; standalone workers validate its admitted bytes separately.
+ // The original receipt is decoded separately and cannot grant readiness.
+ auto current_receipt=BbFetchCapture::VerifyPreparationReceipt(current_root,game,library);
+ Need(p.at("selected_backend_sha256")==DigestText(current_receipt.environment.compiler),"actual current selected compiler digest");
+ auto receipt=replay?BbFetchCapture::VerifyReplaySourceReceipt(store_root,game,DigestValue(replay_policy.at("producer_compiler_sha256"))):current_receipt;
+ size_t total=0;const auto profile=Profile(Reference(p.at("profile"),root,total));auto source=BbFetchCapture::SourceForReceipt(receipt,profile);auto current_source=BbFetchCapture::SourceForReceipt(current_receipt,profile);Need(source.require_association,"complete actual association required");
+ const auto current_allows=[&](const BbFetchCompanion::Companion&item){return current_source.allows&&current_source.allows(current_source.context,item.input.hash,u32(item.input.hw_stage),item.record.expected.code_sha256,item.input.code.size()*sizeof(u32));};
  std::string error;auto store=BbFetchCompanion::Store::Open(store_root,{},error);Need(bool(store),"owned companion store unavailable");
- result["companion_contract_schema"]=1;result["input_packet_sha256"]=Metal::FunctionIdentity::Sha({reinterpret_cast<const char*>(raw.data()),raw.size()});result["source_game_sha256"]=DigestText(source.game);result["source_compiler_sha256"]=DigestText(source.compiler);result["source_abi_sha256"]=DigestText(source.abi);result["profile_canonical_sha256"]=DigestText(BbCpuCache::Hash(std::as_bytes(std::span(source.profile))));result["full_final_pso_ready"]=false;
+ result["companion_contract_schema"]=1;result["input_packet_sha256"]=Metal::FunctionIdentity::Sha({reinterpret_cast<const char*>(raw.data()),raw.size()});result["source_game_sha256"]=DigestText(source.game);result["source_compiler_sha256"]=DigestText(current_source.compiler);result["source_abi_sha256"]=DigestText(source.abi);result["profile_canonical_sha256"]=DigestText(BbCpuCache::Hash(std::as_bytes(std::span(source.profile))));result["full_final_pso_ready"]=false;
+ if(replay){result["source_replay_schema"]=1;result["source_producer_compiler_sha256"]=DigestText(source.compiler);result["source_receipt_sha256"]=old_receipt_sha;result["current_receipt_sha256"]=current_receipt_sha;result["current_source_game_sha256"]=DigestText(current_source.game);result["current_program_registry_verified"]=true;}
  if(p.at("kind")=="owned-fetch-companion-inventory"){
+  // Discovery records the complete ORIGINAL source facts, independent of the
+  // current selection's registry. They are lookup candidates, never readiness.
+  // Current-program membership is required below for each actual replay.
+  if(replay)result["source_inventory_current_target_filtered"]=false;
   std::string lines;size_t accepted=0,rejected=0;const auto keys=store->Keys(error);Need(error.empty(),"owned companion enumeration failed");for(const auto&key:keys){
    Stop();std::string read_error;auto item=store->Read(key,source,read_error);if(!item){++rejected;continue;}auto facts=CompanionFacts(*item);auto line=facts.dump()+"\n";Need(lines.size()+line.size()<=16*MaxBlob,"bounded companion inventory");lines+=line;++accepted;
   }
   Need(error.empty(),"owned companion enumeration failed");if(!lines.empty())WriteExclusive(output/"inventory.jsonl",{reinterpret_cast<const u8*>(lines.data()),lines.size()});
   result["status"]="inventoried";result["accepted"]=accepted;result["rejected"]=rejected;result["native_module_compiled"]=false;
  }else{
-  const std::string key=p.at("companion_key");Need(Metal::FunctionIdentity::Hex(key),"companion key syntax");auto item=store->Read(key,source,error);Need(item.has_value(),"owned companion source/profile/code/association rejected");const auto facts=CompanionFacts(*item);const auto expected=p.at("expected");
+  const std::string key=p.at("companion_key");Need(Metal::FunctionIdentity::Hex(key),"companion key syntax");auto item=store->Read(key,source,error);Need(item.has_value(),"owned companion source/profile/code/association rejected");Need(!replay||current_allows(*item),"captured program is not in actual current registry");const auto facts=CompanionFacts(*item);const auto expected=p.at("expected");
   for(const char*field:{"companion_key","input_integrity_sha256","program_hash","hardware_stage","logical_stage","permutation","permutation_hash","reference_origin","canonical_spec_sha256","code_sha256","observed_spirv_sha256","observed_spirv_bytes"})Need(facts.at(field)==expected.at(field),"exact inventoried companion association");
-  const auto targets=p.at("target_specs");Need(targets.size()<=64,"bounded actual cache specialization matches");auto target_hashes=Json::array();
+  const auto targets=p.at("target_specs");Need(targets.size()<=64&&(!replay||targets.size()>0),"bounded actual cache specialization matches");auto target_hashes=Json::array();
+  std::vector<u8> current_observed;if(replay){current_observed=Reference(p.at("current_observed_spirv"),root,total);Need(current_observed.size()==item->observed_spirv.size()*sizeof(u32)&&memcmp(current_observed.data(),item->observed_spirv.data(),current_observed.size())==0,"current target SPIR-V differs from captured source");}
   for(const auto target_reference:targets){
    const auto bytes=Reference(target_reference,root,total);SpecEnvelope(bytes,false,true);Serialization::Archive archive{std::vector<u8>(bytes)};Shader::StageSpecialization target;
    Need(target.Deserialize(archive)&&archive.IsEoS()&&BbFetchCapture::CanonicalStage(target)==item->association->canonical_spec,"actual cache target complete canonical specialization differs");
@@ -268,6 +345,12 @@ int PrepareCompanion(const Json&p,const fs::path&root,const fs::path&output,std:
   Need(BbFetchCapture::CanonicalRuntime(actual.runtime)==BbFetchCapture::CanonicalRuntime(after),"owned companion runtime-after differs");Shader::StageSpecialization spec(actual.info,actual.runtime,inputs->profile,inputs->start);Need(spec.Valid()&&BbFetchCapture::CanonicalStage(spec)==canonical,"owned companion complete canonical specialization differs");Need(actual.spirv==observed,"owned companion regenerated SPIR-V differs");
   auto bytes=std::span<const u8>(reinterpret_cast<const u8*>(actual.spirv.data()),actual.spirv.size()*4);Stop();WriteExclusive(output/"module.spv",bytes);WriteExclusive(output/"canonical-spec.bin",{reinterpret_cast<const u8*>(canonical.data()),canonical.size()});
   result["status"]="completed";result["association"]=facts;result["native_module_compiled"]=true;result["expected_spirv_equal"]=true;result["runtime_after_equal"]=true;result["canonical_specialization_equal"]=true;result["program_base_from_owned_snapshot"]=true;result["current_generated_srt_verified"]=true;result["spirv_sha256"]=facts.at("observed_spirv_sha256");result["spirv_bytes"]=bytes.size();
+ }
+ if(replay){Read(store_root/"fetch-producer.receipt",160+32768*48,old_receipt_sha);Read(current_root/"fetch-producer.receipt",160+32768*48,current_receipt_sha);}
+ if(producer){
+  const auto final_digest=BbBundledRuntime::AdmittedWorkerLibrarySHA256(library);
+  Need(final_digest&&*final_digest==current_receipt.environment.compiler,
+       "static module renderer provenance changed before publication");
  }
  auto text=result.dump();WriteExclusive(output/"result.json",{reinterpret_cast<const u8*>(text.data()),text.size()});CommitOutputs();printf("GAME_MODULE_RESULT %s\n",text.c_str());return 0;
 }
@@ -281,8 +364,13 @@ int main(int argc,char**argv){@autoreleasepool{
   #else
   capability["diagnostic_only"]=false;
   #endif
+  #if defined(BB_MODULE_STATIC_COMPILER) && BB_MODULE_STATIC_COMPILER
+  capability["module_worker_linkage"]=BbBundledRuntime::StaticModuleLinkage;
+  #endif
   #if defined(BB_WITH_OWNED_COMPANION_CONSUMER)
   capability["companion_contract_schema"]=1;
+  capability["companion_replay_schema"]=1;
+  capability["catalogue_scoped_source_schema"]=bb_catalogue_scoped_source_v1();
   #endif
   printf("GAME_MODULE_CAPABILITY %s\n",capability.dump().c_str());return 0;
  }
@@ -294,6 +382,8 @@ int main(int argc,char**argv){@autoreleasepool{
   const fs::path packet=argv[1],output=argv[2];Directory(packet.parent_path());Directory(output);
   const fs::path evidence=fs::path(Shared)/"evidence";
   const auto roots=BbPreparationPaths::Actual(BbBundledRuntime::Role::ModuleWorker);
+  const auto producer=ModuleRendererProvenance();
+  if(producer)result["module_worker_linkage"]=BbBundledRuntime::StaticModuleLinkage;
   const bool evidence_mode=!roots&&Child(packet.parent_path(),evidence)&&Child(output,evidence);
   bool automatic_mode=false;
   if(roots){roots->Module(packet,output);automatic_mode=true;}
@@ -314,19 +404,20 @@ int main(int argc,char**argv){@autoreleasepool{
    Need(admission.at("schema")==1&&admission.at("nonce")==std::string(nonce)&&admission.at("cohort")==std::string(cohort),"automatic packet nonce/cohort mismatch");
   }
   #if defined(BB_WITH_OWNED_COMPANION_CONSUMER)
-  if(CompanionKind(p))return PrepareCompanion(p,packet.parent_path(),output,raw_packet,result);
+  if(CompanionKind(p))return PrepareCompanion(p,packet.parent_path(),output,raw_packet,result,producer);
   #endif
   const bool geometry=p.at("kind")=="owned-gcn-geometry-module-input";
   const bool projection=p.at("kind")=="owned-gcn-fetch-projection-module-input";
   const bool static_variant=p.at("kind")=="owned-gcn-static-variant-input";
-  Need(p.at("packet_schema")==1&&(p.at("kind")=="owned-gcn-module-input"||geometry||projection||static_variant)&&p.at("candidate_only")==true&&p.at("runtime_cache_import_allowed")==false&&p.at("native_info_srt_allowed")==false,"module packet policy");
+  const bool tessellation=p.at("kind")=="owned-gcn-tessellation-module-input";
+  Need(p.at("packet_schema")==1&&(p.at("kind")=="owned-gcn-module-input"||geometry||projection||static_variant||tessellation)&&p.at("candidate_only")==true&&p.at("runtime_cache_import_allowed")==false&&p.at("native_info_srt_allowed")==false,"module packet policy");
   auto c=p.at("constraints");Need(c.at("old_walker_execution_allowed")==false&&c.at("guest_dereference_allowed")==false&&c.at("final_runtime_import_allowed")==false&&c.at("requires_regenerated_srt_equality")==true&&c.at("requires_current_profile_match")==true,"module ownership constraints");
   Need(p.at("program_base").at("known")==false&&p.at("program_base").at("value")==Json{}&&p.at("program_base").at("required_gate")=="reject-offset-by-program-base","explicit unknown program base");
   Need(p.at("layout").at("bindings_size")==sizeof(Shader::Backend::Bindings)&&p.at("layout").at("runtime_size")==sizeof(Shader::RuntimeInfo)&&p.at("layout").at("profile_size")==sizeof(Shader::Profile),"actual native module layout");
   size_t total=0;const auto root=packet.parent_path();auto profile=Profile(Reference(p.at("profile"),root,total));auto code=Reference(p.at("code"),root,total);auto specbytes=Reference(p.at("spec"),root,total);auto flat=Reference(p.at("flat"),root,total);auto walker=p.at("walker_bytes")==0?std::vector<u8>{}:Reference(p.at("walker"),root,total);Need(p.at("walker_bytes")!=0||p.at("walker")==Json{},"empty walker must be null");auto expected=Reference(p.at("expected_spirv"),root,total);
   Need(code.size()>=8&&code.size()<=Shader::CompileSnapshot::MaxCodeBytes&&Word(code,0)==0xBEEB03FF,"actual bounded GCN prefix");
   Need(p.at("source_provenance").at("title_id")=="CUSA03173"&&p.at("source_provenance").at("app_ver")=="01.09"&&p.at("source_provenance").at("code_prefix_verified")==true&&p.at("source_provenance").at("code_sha256")==p.at("code").at("sha256"),"module exact code provenance");
-  SpecEnvelope(specbytes,geometry,projection);Serialization::Archive ar{std::vector<u8>(specbytes)};Shader::StageSpecialization spec{};Need(spec.Deserialize(ar)&&ar.IsEoS()&&(projection?spec.fetch_shader_data.has_value():!spec.fetch_shader_data),"original exact spec reader/fetch domain");
+  SpecEnvelope(specbytes,geometry,projection,tessellation);Serialization::Archive ar{std::vector<u8>(specbytes)};Shader::StageSpecialization spec{};Need(spec.Deserialize(ar)&&ar.IsEoS()&&(projection?spec.fetch_shader_data.has_value():!spec.fetch_shader_data),"original exact spec reader/fetch domain");
   const auto hw=spec.runtime_info.hw_stage;const auto sw=spec.runtime_info.sw_stage;
   Need(geometry==(hw==Shader::HwStage::Geometry),"packet kind/stage domain");
   Need((hw==Shader::HwStage::Compute&&sw==Shader::SwStage::Compute&&p.at("hardware_stage")=="compute"&&p.at("logical_stage")=="compute")||
@@ -334,7 +425,9 @@ int main(int argc,char**argv){@autoreleasepool{
        (hw==Shader::HwStage::Vertex&&sw==Shader::SwStage::Vertex&&p.at("hardware_stage")=="vertex"&&p.at("logical_stage")=="vertex")||
        (hw==Shader::HwStage::Export&&sw==Shader::SwStage::Vertex&&p.at("hardware_stage")=="export"&&p.at("logical_stage")=="vertex")||
        (projection&&hw==Shader::HwStage::Local&&sw==Shader::SwStage::Vertex&&p.at("hardware_stage")=="local"&&p.at("logical_stage")=="vertex")||
-       (geometry&&hw==Shader::HwStage::Geometry&&sw==Shader::SwStage::Geometry&&p.at("hardware_stage")=="geometry"&&p.at("logical_stage")=="geometry"),"complete plain stage pair");
+       (geometry&&hw==Shader::HwStage::Geometry&&sw==Shader::SwStage::Geometry&&p.at("hardware_stage")=="geometry"&&p.at("logical_stage")=="geometry")||
+       (tessellation&&hw==Shader::HwStage::Hull&&sw==Shader::SwStage::TessellationControl&&p.at("hardware_stage")=="hull"&&p.at("logical_stage")=="tessellation_control")||
+       (tessellation&&hw==Shader::HwStage::Vertex&&sw==Shader::SwStage::TessellationEval&&p.at("hardware_stage")=="vertex"&&p.at("logical_stage")=="tessellation_eval"),"complete plain stage pair");
   if(hw==Shader::HwStage::Vertex)Need(!spec.runtime_info.hw.vs.motion_vectors,"module motion VS capture unavailable");
   if(hw==Shader::HwStage::Fragment)Need(!spec.runtime_info.hw.fs.motion_vectors,"module motion FS capture unavailable");
   Need(p.at("user_data_words")==16&&flat.size()%4==0&&flat.size()>=64&&flat.size()<=Shader::CompileSnapshot::MaxFlatBytes&&p.at("flat_dwords")==flat.size()/4,"complete owned flat/UD extent");
@@ -343,6 +436,11 @@ int main(int argc,char**argv){@autoreleasepool{
   // This scalar is not an accepted guest address. The separate translation API
   // rejects its only dependency before any resource patching can consume it.
   inputs->program_base=0;inputs->code=Words(code);inputs->flat=Words(flat);inputs->flat_dwords=inputs->flat.size();inputs->user_data.assign(inputs->flat.begin(),inputs->flat.begin()+16);inputs->walker=Words(walker);
+  if(tessellation){
+   const auto semantics=p.at("tessellation_semantics");
+   Need(semantics.at("schema")==1&&semantics.at("source")=="observed-specialization-runtime"&&semantics.at("full_buffer_synthesized")==false&&semantics.at("unknown_compile_reads")=="reject","explicit captured tessellation semantics");
+   inputs->tess_runtime_semantics=true;result["tessellation_runtime_semantics_used"]=true;result["full_tessellation_buffer_materialized"]=false;
+  }
   if(projection){Need(c.at("requires_exact_fetch_projection")==true&&c.at("requires_native_enum_conversion_uniqueness")==true&&c.at("raw_Vsharp_synthesis_allowed")==false,"required explicit fetch projection policy");inputs->fetch=spec.fetch_shader_data;inputs->fetch_projection=Projection(p,root,total,spec);result["explicit_fetch_projection_used"]=true;result["raw_Vsharp_materialized"]=false;result["fetch_projection_attributes"]=inputs->fetch_projection->attributes.size();}
   if(geometry){
    Need(c.at("requires_owned_GS_copy_rebinding")==true&&c.at("requires_explicit_geometry_scalar_equality")==true,"required owned geometry policy");

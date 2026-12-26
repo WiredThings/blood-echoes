@@ -181,10 +181,19 @@ void LifetimeLeaseThread() {
 // Started only for the explicit ARM allocator gate experiment.
 void LivePayloadThread(){
  Common::SetCurrentThreadName("bb:live-payload");
+ const char* stats=std::getenv("BB_FRAME_STATS");
+ const bool diagnostic=stats&&stats[0]=='1';
+ std::uint64_t handoffs=0;
  while(!g.child_exited.load(std::memory_order_acquire)){
   if(!ServeLivePayload(g.control->live_payload,g.control->lifetime.journal,
-      BbResourceLifetime::Get(),[]{return g.child_exited.load(std::memory_order_acquire);}))
-   std::this_thread::sleep_for(std::chrono::microseconds(100));
+      BbResourceLifetime::Get(),[]{return g.child_exited.load(std::memory_order_acquire);})){
+   auto& live=g.control->live_payload;
+   const auto observed=live.stage.load(std::memory_order_acquire);
+   if(observed!=LiveRequest)LiveWait(live,observed,100);
+  }else if(diagnostic&&++handoffs%1024==0){
+   std::fprintf(stderr,"ARM live payload: bounded wait handoffs=%llu\n",
+                static_cast<unsigned long long>(handoffs));
+  }
  }
 }
 

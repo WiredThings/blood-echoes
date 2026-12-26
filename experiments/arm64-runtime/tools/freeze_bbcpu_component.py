@@ -80,14 +80,14 @@ def freeze(stage,*,repository,build,game,toolchain,search_dirs):
         source=owned(source.resolve(strict=True));need(sha(source)==digest,'compiled CPU header changed: '+name)
         dest=headers/relative;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,dest)
         need(sha(dest)==digest,'CPU header changed during freeze');header_files[str(dest.relative_to(stage))]=digest
-    toolchain=dict(toolchain,includes=[str(headers)])
+    toolchain=dict(toolchain,includes=['bbcpu-headers'])
     # Relocation can alter executable bytes. Seal only final signed bytes.
     resolver.sign_copied()
     subprocess.run(['/usr/bin/codesign','--force','--sign','-',str(app)],check=True,capture_output=True)
     source_root=stage/'bbcpu-producer';sources=freeze_source(repository,source_root)
-    doc=dict(schema=1,development_only=True,backend='bbcpu',default_execution='static',
+    doc=dict(schema=2,development_only=True,backend='bbcpu',default_execution='static',
              runtime_image_export=contract.get('runtime_image_export',0),
-             producer_root=str(source_root),producer_entry='experiments/arm64-runtime/tools/bbcpu_static_library.py',producer_files=sources,
+             producer_root='bbcpu-producer',producer_entry='experiments/arm64-runtime/tools/bbcpu_static_library.py',producer_files=sources,
              toolchain=toolchain,dependency_headers=header_files,runtime_dependencies={str(path.relative_to(stage)):sha(path)for path in resolver.machos if path not in roles.values()},
              **{name:dict(path=str(path.relative_to(stage)),sha256=sha(path))for name,path in roles.items()})
     target.write_text(json.dumps(doc,sort_keys=True,indent=2)+'\n')

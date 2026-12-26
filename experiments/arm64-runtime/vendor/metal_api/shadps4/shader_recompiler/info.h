@@ -30,6 +30,8 @@ struct CompileSnapshot;
 void ReadCompileSnapshotReg(const CompileSnapshot&, u32, u32, void*, size_t);
 void RefreshCompileSnapshotFlat(const CompileSnapshot&, const PersistentSrtInfo&, std::vector<u32>&);
 void ReadCompileSnapshotTess(const CompileSnapshot&, TessellationDataConstantBuffer&);
+bool InitCompileSnapshotTessRuntime(const CompileSnapshot&, RuntimeInfo&,
+                                    TessellationCompileConstants*);
 
 enum class Qualifier : u8 {
     None,
@@ -309,6 +311,19 @@ struct Info : InfoPersistent {
                 speculative_reads->RequireFlat(res.post_op_tsharp_dw3_off);
         }
         for (const auto& res : fmasks) speculative_reads->RequireFlat(res.sharp_idx, 8);
+    }
+
+    void InitTessRuntime(RuntimeInfo& runtime, TessellationCompileConstants* constants = nullptr) const {
+        if (compile_snapshot && InitCompileSnapshotTessRuntime(*compile_snapshot, runtime, constants)) {
+            return;
+        }
+        TessellationDataConstantBuffer captured{};
+        ReadTessConstantBuffer(captured);
+        runtime.InitFromTessConstants(captured);
+        if (constants) {
+            constants->ls_stride = captured.ls_stride;
+            constants->hs_cp_stride = captured.hs_cp_stride;
+        }
     }
 
     void ReadTessConstantBuffer(TessellationDataConstantBuffer& tess_constants) const {

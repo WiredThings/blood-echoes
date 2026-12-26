@@ -17,8 +17,16 @@ FIELDS=('semantic','dest_vgpr','num_elements','sgpr_base','dword_offset','instan
 # Exact backend equivalence classes for the physical V# enum domain (dfmt4b,
 # nfmt3b), after the original RemapDataFormat/RemapNumberFormat operations.
 # Values are VkFormat wire numbers already stored in canonical pipeline keys.
-NONE_FORMATS={37:(10,0),91:(12,0),100:(4,7),103:(11,7),106:(13,7),109:(14,7)}
-AMBIGUOUS_FORMATS={41,96,82,14}
+# Complete float-class/None subset of the original native 16x8 field domain.
+# Each tuple is a real enum witness, not a Buffer descriptor. The native
+# consumer independently re-enumerates EVERY matching pair and still requires
+# exact specialization and observed SPIR-V equality before accepting a module.
+NONE_FORMATS={9:(1,0),10:(1,1),16:(3,0),17:(3,1),37:(10,0),38:(10,1),
+              64:(8,0),65:(8,1),70:(2,0),71:(2,1),76:(2,7),77:(5,0),78:(5,1),
+              83:(5,7),91:(12,0),92:(12,1),97:(12,7),100:(4,7),103:(11,7),
+              106:(13,7),109:(14,7),122:(6,7)}
+AMBIGUOUS_FORMATS={13,14,20,21,41,42,68,69,74,75,81,82,95,96,98,99,101,102,
+                   104,105,107,108}
 
 def input_identity(row,*,profile_ref,spirv_ref,layout,game_identity):
  """Stable byte/proof identity, not producer compatibility or artifact authority.
@@ -85,8 +93,8 @@ def verify_observed(row,layout):
  cache=Path(meta_ref['path']).parent;profile,profile_ref=checked_bytes(cache/'profile.bin');semantic_profile(profile,layout);spirv,spv_ref=checked_bytes(cache/f'0x{int(meta["program_hash"],16):016x}_{meta["permutation"]}.spv');need(len(spirv)>=20 and len(spirv)%4==0 and struct.unpack_from('<I',spirv)[0]==0x07230203,'observed SPIR-V header');need(meta['flattened_words']>=16 and meta['flattened_words']==meta['srt_declared_flattened_words']and meta['walker_bytes']<=256*1024 and meta['walker_bytes']%12==0,'owned flat/walker bounds')
  return metadata,meta,sections,profile,spirv,refs,meta_ref
 
-def freeze_projection(row,*,layout,catalog,table,output):
- projection=project(row);metadata,meta,sections,profile,spirv,keys,meta_ref=verify_observed(row,layout);identity=row['static_identity'];candidates=table.get((identity['program_hash'],identity['hardware_stage']),[]);need(len(candidates)==1 and candidates[0]['identity']==identity,'unique exact static code source');reference=candidates[0]['variants'][0]['evidence_refs'][0];code,source=source_code(catalog['game_root'],catalog,identity,reference)
+def freeze_projection(row,*,layout,catalog,table,output,source_products=None):
+ projection=project(row);metadata,meta,sections,profile,spirv,keys,meta_ref=verify_observed(row,layout);identity=row['static_identity'];candidates=table.get((identity['program_hash'],identity['hardware_stage']),[]);need(len(candidates)==1 and candidates[0]['identity']==identity,'unique exact static code source');reference=candidates[0]['variants'][0]['evidence_refs'][0];code,source=source_code(catalog['game_root'],catalog,identity,reference,**({'source_products':source_products}if source_products is not None else{}))
  output=Path(output).absolute();need(not output.exists(),'fresh owned fetch projection directory');output.mkdir(mode=0o700);directory(output);spec=sections['specialization'];flat=sections['flattened_table_audit_only'];walk=sections['walker_forbidden'];walker=metadata[walk['offset']:walk['offset']+walk['bytes']]
  for i,key in enumerate(keys):
   data,_=checked_bytes(Path(key['reference']['path']),expected=key['reference']['sha256']);key['reference']=new_bytes(output,f'key-{i}.bin',data)

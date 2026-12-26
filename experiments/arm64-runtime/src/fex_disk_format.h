@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Bounded, content-identified metadata. ARM payloads remain individual FXCC
-// files on disk; the directory never embeds process addresses or game bytes.
+// Bounded, content-identified metadata. ARM payloads retain their original FXCC
+// bytes, loose or in indexed storage; this directory embeds no process addresses
+// or game bytes.
 #pragma once
 #include "bb_cpu_cache_identity.h"
 #include <vector>
@@ -11,10 +12,51 @@ namespace BbFexDisk {
 using Digest=BbCpuCache::Digest;
 inline void Require(bool b,const char* text){if(!b)throw std::runtime_error(text);}
 struct Shard {uint64_t file_bytes,code_bytes;Digest hash,seeds;uint64_t catalog_bytes{};Digest catalog_hash{};uint64_t catalog_root_bytes{};};
-struct Entry {uint64_t guest,shard;};
+// In-memory routes only. The directory on disk still stores two LE64
+// words. Reject high bits before conversion, including in producer calls.
+struct Entry {
+ uint32_t guest{},shard{};
+ Entry()=default;
+ Entry(uint64_t address,uint64_t slot){
+  Require(address<=UINT32_MAX&&slot<=UINT32_MAX,"FEX route representation overflow");
+  guest=static_cast<uint32_t>(address);shard=static_cast<uint32_t>(slot);
+ }
+};
+static_assert(sizeof(Entry)==8);
+
 struct Page {uint64_t guest,bytes;Digest hash;};
 struct Directory {uint64_t image_bytes{};Digest key{};std::vector<Shard> shards;std::vector<Entry> entries;std::vector<Page> pages;};
 inline constexpr size_t MaxEntries=4000000,MaxShards=65536,MaxPages=131072,MaxDirectoryBytes=96u<<20;
+// Coarse boundaries in the already validated, immutable route array.
+// At most 8193 offsets for a 512 MiB image. No executable state is cached.
+class RouteBuckets {
+ static constexpr unsigned Shift=16;
+ std::vector<uint32_t> offsets;
+public:
+ void Build(const Directory& directory){
+  Require(directory.image_bytes<=512ull<<20&&directory.entries.size()<=MaxEntries,"FEX bucket bounds");
+  const size_t count=(directory.image_bytes+((1u<<Shift)-1))>>Shift;
+  offsets.resize(count+1);
+  auto cursor=directory.entries.cbegin();
+  for(size_t i=0;i<count;++i){
+   cursor=std::lower_bound(cursor,directory.entries.cend(),i<<Shift,
+                            [](const Entry& e,size_t address){return e.guest<address;});
+   offsets[i]=static_cast<uint32_t>(cursor-directory.entries.cbegin());
+  }
+  offsets[count]=static_cast<uint32_t>(directory.entries.size());
+ }
+ size_t Bytes() const{return offsets.capacity()*sizeof(uint32_t);}
+ const Entry* Find(const Directory& directory,uint64_t address) const{
+  if(address>=directory.image_bytes)return nullptr;
+  const auto index=address>>Shift;
+  if(index+1>=offsets.size())return nullptr;
+  const auto begin=directory.entries.cbegin()+offsets[index];
+  const auto end=directory.entries.cbegin()+offsets[index+1];
+  const auto found=std::lower_bound(begin,end,address,
+    [](const Entry& e,uint64_t a){return e.guest<a;});
+  return found!=end&&found->guest==address?&*found:nullptr;
+ }
+};
 inline std::vector<std::byte> Encode(const Directory& d){
  Require(d.image_bytes&&d.image_bytes<=512ull<<20&&d.shards.size()<=MaxShards&&d.entries.size()<=MaxEntries&&d.pages.size()<=MaxPages,"FEX directory budget");
  const auto total=104+128*d.shards.size()+16*d.entries.size()+48*d.pages.size();Require(total<=MaxDirectoryBytes,"FEX directory byte budget");
@@ -41,5 +83,14 @@ inline Directory Decode(std::span<const std::byte> raw,const Digest& key,uint64_
  Require(at+32==raw.size(),"FEX directory trailing data");return d;
 }
 inline std::string Filename(size_t shard){return "shard-"+std::to_string(shard)+".becc";}
-inline std::string Filename(const Digest& seeds){std::string text="shard-";for(auto b:seeds){text+="0123456789abcdef"[b>>4];text+="0123456789abcdef"[b&15];}return text+".becc";}
+inline std::string ShardFilename(const Digest& digest,bool catalog){
+ constexpr char hex[]="0123456789abcdef";
+ std::string text;
+ text.reserve(12+2*digest.size()+9);
+ text.append(catalog?"units-shard-":"shard-");
+ for(auto b:digest){text.push_back(hex[b>>4]);text.push_back(hex[b&15]);}
+ text.append(catalog?".becc.bin":".becc");
+ return text;
+}
+inline std::string Filename(const Digest& seeds){return ShardFilename(seeds,false);}
 }

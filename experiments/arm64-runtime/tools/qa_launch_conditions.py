@@ -111,6 +111,21 @@ class ConfigSnapshot:
     sha256: str
 
 
+def source_runtime_roles(reader,source,native):
+    """Admit additions from the actual frozen FEX contract, not a stale role list."""
+    roles=RUNTIME_FILES|{'bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal'}
+    from fex_component import formal_roles,formal_bbcpu_roles
+    _,extra=formal_roles(source,native,lambda name,want,limit:reader.read(canonical(source/name,within=source),expected=want,limit=limit))
+    roles=roles|extra.keys()
+    if native.get('game_runtime')=='arm64':
+        doc,extra=formal_bbcpu_roles(source,native,lambda name,want,limit:reader.read(canonical(source/name,within=source),expected=want,limit=limit))
+        roles=roles|extra.keys()
+        for name,want in doc['producer_files'].items():reader.read(canonical(source/'bbcpu-producer'/name,within=source/'bbcpu-producer'),expected=want,limit=4*1024*1024)
+        for name,want in doc['dependency_headers'].items():reader.read(canonical(source/name,within=source),expected=want,limit=4*1024*1024)
+    base=native.get('frozen_runtime')
+    need(isinstance(base,dict)and set(base)==roles,'exact current source runtime roles required')
+    return frozenset(roles)
+
 def _source_qa_proof(reader,stage,project,manifest,parity,original,effective,identities):
     """Current normal source payload + independent CPU, not a fake old QA stage."""
     source_app=canonical(manifest['source_app'],directory=True,within=project/'evidence')
@@ -118,8 +133,8 @@ def _source_qa_proof(reader,stage,project,manifest,parity,original,effective,ide
     source_info=plistlib.loads(reader.read(source_app/'Contents/Info.plist'))
     need(source_info.get('CFBundleIdentifier')=='io.github.bbport.optimized','original source-built bundle identity required')
     native=reader.json(source/'NATIVE-METAL.json');source_parity=reader.json(source/'SOURCE-PARITY.json')
-    need(native.get('schema')==1 and native.get('production')is True and native.get('game_runtime')=='fex-arm64','original normal source runtime required')
-    base=native.get('frozen_runtime');base_roles=RUNTIME_FILES|{'bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal'}
+    need(native.get('schema')==1 and native.get('production')is True and native.get('game_runtime')in('fex-arm64','arm64'),'original normal source runtime required')
+    base=native.get('frozen_runtime');base_roles=source_runtime_roles(reader,source,native)
     need(isinstance(base,dict)and set(base)==base_roles and base==manifest.get('original_current_runtime'),'exact current source runtime roles required')
     fex_roles={}
     if(stage/'FEX-COMPONENT.json').is_file():

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "video_core/renderer_metal/mtl_phase_counters.h"
+#include "video_core/renderer_metal/mtl_library_container.h"
 // Private Objective-C++ helper. OFF does no filesystem work. No compiler processes,
 // shader/PSO residency, guest pointers, or work on an ordinary draw cache hit.
 #import <Foundation/Foundation.h>
@@ -122,10 +123,15 @@ inline Result Try(id<MTLDevice> device,const std::string& source,const std::stri
   const char* build_env=std::getenv("BB_MTL_LOCAL_AOT_BUILD_ID");
   if(build_env&&Hex(build_env)){
    auto artifacts=folder/"artifacts"/build_env;
-   if(Directory(folder,false)&&Directory(artifacts,false)){
-    auto receipt=Json(artifacts/(result.key+".json"));
+   if(Directory(folder,false)){
+    for(int storage=0;storage<2;++storage){
+    auto packed=storage==0?LibraryContainer::Lookup(folder,cohort,build_env,result.key):LibraryContainer::Pair{};
+    if(storage==0&&!packed)continue;
+    if(storage==1&&!Directory(artifacts,false))continue;
+    id object=packed?[NSJSONSerialization JSONObjectWithData:packed.receipt options:0 error:nil]:nil;
+    NSDictionary* receipt=packed?([object isKindOfClass:[NSDictionary class]]?object:nil):Json(artifacts/(result.key+".json"));
     if(receipt&&options(receipt)&&String(receipt,@"build_id",build_env)){
-     auto data=Read(artifacts/(result.key+".metallib"),MaxLibrary);
+     auto data=packed?packed.library:Read(artifacts/(result.key+".metallib"),MaxLibrary);
      const auto library_sha=data?Sha(data.bytes,data.length):std::string{};
      if(data&&Integer(receipt,@"library_bytes",data.length)&&String(receipt,@"library_sha256",library_sha)){
       NSError* error=nil;dispatch_data_t input=dispatch_data_create(data.bytes,data.length,dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{(void)data.length;});
@@ -137,6 +143,7 @@ inline Result Try(id<MTLDevice> device,const std::string& source,const std::stri
       result.reason=library?"entry-rejected":"library-rejected";
      }else result.reason="library-integrity";
     }else result.reason="receipt-miss";
+    }
    }else result.reason="artifact-miss";
   }else result.reason="build-identity";
  }else result.reason="record";

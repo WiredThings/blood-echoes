@@ -73,6 +73,64 @@ class Products(unittest.TestCase):
         attempt=p.begin_native('author-successful-contract',self.entry,current,paths)
         self.assertIsNotNone(attempt);self.assertTrue(p.record_native(attempt));self.assertTrue(p.publish())
         return current,paths
+    def test_same_source_epoch_is_checked_once_and_closed_before_publication(self):
+        current,_=self.native_seed();p=self.create()
+        with patch.object(schedule,'unchanged',side_effect=lambda *args:self.history)as history:
+            for _ in range(43):self.assertTrue(p.reuse_native('author-successful-contract',self.entry,current))
+            self.assertEqual(history.call_count,1)
+            self.assertTrue(p.publish());self.assertEqual(history.call_count,2)
+            self.history=False
+            self.assertFalse(p.reuse_native('author-successful-contract',self.entry,current))
+            self.assertEqual(history.call_count,3)
+    def test_source_change_after_batched_reuse_refuses_publication(self):
+        current,_=self.native_seed();p=self.create()
+        self.assertTrue(p.reuse_native('author-successful-contract',self.entry,current))
+        self.history=False
+        # The phase may consume previously checked frozen bytes, but cannot
+        # publish/return a ready result after source continuity is lost.
+        self.assertTrue(p.reuse_native('author-successful-contract',self.entry,current))
+        with self.assertRaisesRegex(ValueError,'source changed'):p.publish()
+        self.assertFalse(p.reuse_native('author-successful-contract',self.entry,current))
+    def test_source_failure_without_a_new_epoch_is_retried_and_epochs_are_independent(self):
+        p=self.create();origin=dict(source=str(self.source),catalog=p.catalog_sha,journal=dict(epoch=1))
+        with patch.object(schedule,'unchanged',side_effect=[False,True,True])as history:
+            self.assertFalse(p._same_origin(origin));self.assertTrue(p._same_origin(origin))
+            self.assertTrue(p._same_origin(origin));self.assertEqual(history.call_count,2)
+            self.assertTrue(p._same_origin(dict(origin,journal=dict(epoch=2))))
+            self.assertEqual(history.call_count,3)
+            self.assertTrue(p._same_origin(origin))
+            self.assertEqual(history.call_count,3)
+    def test_obsolete_refused_epoch_coalesces_only_misses_after_a_fresh_checkpoint(self):
+        current,paths=self.native_seed();p=self.create()
+        with patch.object(schedule,'unchanged',return_value=False)as history:
+            self.assertFalse(p.reuse_native('author-successful-contract',self.entry,current))
+            # The original complete validator obtains a new source checkpoint.
+            with patch.object(schedule,'query',return_value=dict(author='fresh-journal')):
+                attempt=p.begin_native('author-successful-contract',self.entry,current,paths)
+            self.assertIsNotNone(attempt)
+            for _ in range(42):self.assertFalse(p.reuse_native('author-successful-contract',self.entry,current))
+            self.assertEqual(history.call_count,1)
+            self.assertEqual(p.native_hits,0)
+            # No new native proof appears before complete validation succeeds.
+            self.assertFalse(p.native_verified)
+            p.publish();self.assertEqual(history.call_count,2)
+            self.assertFalse(p.reuse_native('author-successful-contract',self.entry,current))
+            self.assertEqual(history.call_count,3)
+    def test_refused_hint_retries_when_fresh_checkpoint_is_missing_or_identical(self):
+        for token in [None,dict(epoch=1)]:
+            p=self.create();origin=dict(source=str(self.source),catalog=p.catalog_sha,journal=dict(epoch=1))
+            with patch.object(schedule,'unchanged',side_effect=[False,True])as history:
+                self.assertFalse(p._same_origin(origin))
+                with patch.object(schedule,'query',return_value=token):p._origin()
+                self.assertTrue(p._same_origin(origin));self.assertEqual(history.call_count,2)
+    def test_refused_old_epoch_never_hides_a_different_epoch(self):
+        p=self.create();origin=dict(source=str(self.source),catalog=p.catalog_sha,journal=dict(epoch=1))
+        with patch.object(schedule,'unchanged',side_effect=[False,True])as history:
+            self.assertFalse(p._same_origin(origin))
+            with patch.object(schedule,'query',return_value=dict(epoch=3)):p._origin()
+            self.assertFalse(p._same_origin(origin))
+            self.assertTrue(p._same_origin(dict(origin,journal=dict(epoch=2))))
+            self.assertEqual(history.call_count,2)
     def test_native_contract_warm_reuse_skips_reads_not_input_identity(self):
         current,paths=self.native_seed();p=self.create()
         with patch.object(schedule,'checked_bytes',side_effect=AssertionError('known frozen payload reread')):
@@ -137,5 +195,92 @@ class Products(unittest.TestCase):
         with self.assertRaises(ValueError):self.create().packet(self.uid,self.entry)
         p.unlink();p.write_bytes(old);os.link(p,self.base/'extra-link')
         with self.assertRaises(ValueError):self.create().packet(self.uid,self.entry)
+
+class SelectedLeaves(Products):
+    def setUp(self):
+        super().setUp();self.source.chmod(0o700)
+        (self.source/'sce_sys').mkdir();sfo=self.source/'sce_sys/param.sfo';sfo.write_bytes(b'authored game identity')
+        package=self.source/'shader.bin';package.write_bytes(b'authored unchanged shader container')
+        sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+        self.game=dict(TITLE_ID='CUSA03173',APP_VER='01.09',sfo_sha256=sha(sfo))
+        self.packages=[dict(path='shader.bin',kind='shader',debug=False,sha256=sha(package))]
+        proof=dict(title_id=self.game['TITLE_ID'],app_ver=self.game['APP_VER'],sfo_sha256=self.game['sfo_sha256'],
+            container_path='shader.bin',container_sha256=sha(package),entry_name='owned',entry_sha256='1'*64,
+            code_offset=0,code_bytes=16,code_sha256='2'*64,code_prefix_verified=True)
+        packet=json.loads(self.packet.read_text());packet['source_provenance']=proof;self.packet.write_text(json.dumps(packet))
+        self.entry['packet_sha256']=sha(self.packet)
+        for p in(sfo,package):p.chmod(0o400)
+        self.source.chmod(0o500);self.write_catalog()
+    def write_catalog(self):
+        self.catalog.write_text(json.dumps(dict(game_root=str(self.source),game_identity=self.game,packages=self.packages)))
+    def test_resource_mod_view_switch_and_return_reuse_unchanged_source(self):
+        import shutil
+        self.registered();original=self.source;other=self.base/'mod-B';shutil.copytree(original,other)
+        other.chmod(0o700);(other/'unrelated-texture.bin').write_bytes(b'resource Mod B');(other/'unrelated-texture.bin').chmod(0o400);other.chmod(0o500)
+        try:
+            self.source=other;self.write_catalog();p=self.create();self.assertIsNotNone(p.packet(self.uid,self.entry));self.assertEqual(p.leaf_hits,1);p.record(self.uid,self.entry);self.assertTrue(p.publish())
+            self.source=original;self.write_catalog();self.assertIsNotNone(self.create().packet(self.uid,self.entry))
+        finally:self.source=original;other.chmod(0o700)
+    def test_unrelated_catalog_rows_do_not_repeat_original_container_extraction(self):
+        self.registered();self.packages.append(dict(path='another.bin',kind='shader',debug=False,sha256='3'*64));self.write_catalog()
+        self.assertIsNotNone(self.create().packet(self.uid,self.entry))
+    def test_selected_leaves_do_not_query_unrelated_whole_tree_history(self):
+        with patch.object(schedule,'query',side_effect=AssertionError('unnecessary whole-tree query')):
+            self.registered();p=self.create();self.assertIsNotNone(p.packet(self.uid,self.entry));p.record(self.uid,self.entry);self.assertTrue(p.publish())
+    def test_relevant_source_must_match_actual_bytes_and_selected_catalog(self):
+        self.registered();self.packages[0]['sha256']='3'*64;self.write_catalog();self.assertIsNone(self.create().packet(self.uid,self.entry))
+        self.packages[0]['sha256']=json.loads(self.packet.read_text())['source_provenance']['container_sha256'];self.write_catalog()
+        package=self.source/'shader.bin';package.chmod(0o600);package.write_bytes(b'changed outside frontend');package.chmod(0o400)
+        self.assertIsNone(self.create().packet(self.uid,self.entry))
+    def test_history_loss_uses_current_leaf_checks_not_whole_tree_proof(self):
+        self.registered();self.history=False;p=self.create();self.assertIsNotNone(p.packet(self.uid,self.entry));p.record(self.uid,self.entry);self.assertTrue(p.publish())
+    def test_unrelated_change_during_reuse_does_not_invalidate_selected_leaves(self):
+        self.registered();p=self.create();self.assertIsNotNone(p.packet(self.uid,self.entry));p.record(self.uid,self.entry)
+        self.history=False;self.assertTrue(p.publish())
+    def test_selected_source_change_during_reuse_refuses_publication(self):
+        self.registered();p=self.create();self.assertIsNotNone(p.packet(self.uid,self.entry));p.record(self.uid,self.entry)
+        package=self.source/'shader.bin';package.chmod(0o600);package.write_bytes(b'changed during reuse');package.chmod(0o400)
+        with self.assertRaisesRegex(ValueError,'changed'):p.publish()
+    def seed_generic_native(self):
+        p=self.create();current=dict(spec='actual-selected-spec',compiler='a'*64)
+        paths=[self.packet,self.case/'output/result.json',self.case/'output/module.spv',self.case/'input/spec.bin']
+        proof=json.loads(self.packet.read_text())['source_provenance']
+        attempt=p.begin_native('generic-module',self.entry,current,paths,source_proof=proof)
+        self.assertIsNotNone(attempt);self.assertTrue(p.record_native(attempt));self.assertTrue(p.publish())
+        return current
+    def test_generic_native_proof_reuses_across_unrelated_catalog_changes(self):
+        current=self.seed_generic_native();self.packages.append(dict(path='unrelated.bin',kind='shader',debug=False,sha256='3'*64));self.write_catalog()
+        self.history=False;p=self.create();self.assertTrue(p.reuse_native('generic-module',self.entry,current));self.assertTrue(p.publish())
+    def test_generic_native_proof_uses_actual_selected_source_after_view_move(self):
+        import shutil
+        current=self.seed_generic_native();original=self.source;other=self.base/'another-source';shutil.copytree(original,other)
+        try:
+            self.source=other;self.write_catalog();p=self.create();self.assertTrue(p.reuse_native('generic-module',self.entry,current));self.assertTrue(p.publish())
+            package=self.source/'shader.bin';package.chmod(0o600);package.write_bytes(b'changed code container');package.chmod(0o400)
+            self.assertFalse(self.create().reuse_native('generic-module',self.entry,current))
+        finally:self.source=original;other.chmod(0o700)
+    def test_generic_native_source_change_before_publication_is_not_hidden(self):
+        current=self.seed_generic_native();p=self.create();self.assertTrue(p.reuse_native('generic-module',self.entry,current))
+        package=self.source/'shader.bin';package.chmod(0o600);package.write_bytes(b'changed during native reuse');package.chmod(0o400)
+        with self.assertRaisesRegex(ValueError,'changed'):p.publish()
+    def test_source_alias_or_writable_leaf_cannot_supply_generic_native_proof(self):
+        current=self.seed_generic_native();package=self.source/'shader.bin';package.chmod(0o600)
+        self.assertFalse(self.create().reuse_native('generic-module',self.entry,current))
+        package.chmod(0o400);os.link(package,self.base/'source-hardlink')
+        self.assertFalse(self.create().reuse_native('generic-module',self.entry,current))
+    def test_oversized_source_is_refused_before_hashing(self):
+        current=self.seed_generic_native();package=self.source/'shader.bin';package.chmod(0o600)
+        with package.open('r+b')as stream:stream.truncate(schedule.LIMIT+1)
+        package.chmod(0o400);p=self.create()
+        with patch.object(schedule,'file_sha',side_effect=AssertionError('oversized source hashed')):
+            self.assertFalse(p.reuse_native('generic-module',self.entry,current))
+    # The inherited legacy-only checks assert a different fallback contract.
+    def test_catalog_change_refuses_prior_source_proof(self):
+        self.registered();self.catalog.write_bytes(b'changed catalog')
+        with self.assertRaises(ValueError):self.create().packet(self.uid,self.entry)
+    def test_history_loss_or_writable_source_does_not_authorize_shortcut(self):
+        self.registered();self.source.chmod(0o700);self.assertIsNone(self.create().packet(self.uid,self.entry))
+    def test_source_change_during_use_refuses_publication(self):
+        self.test_selected_source_change_during_reuse_refuses_publication()
 
 if __name__=='__main__':unittest.main(verbosity=2)

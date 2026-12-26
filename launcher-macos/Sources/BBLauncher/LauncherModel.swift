@@ -6,7 +6,40 @@ import Foundation
 struct ModEntry: Identifiable, Equatable {
     let name: String
     var isOn: Bool
-    var id: String { name }
+    let id: Data
+
+    init(name: String, isOn: Bool) {
+        self.name = name
+        self.isOn = isOn
+        id = Data(name.utf8)
+    }
+}
+
+struct PreparedGameSaves: Equatable {
+    let user: URL
+    let online: Bool
+}
+
+enum PendingPlay: Equatable {
+    case inputs
+    case prepared(PreparedGameSaves)
+
+    enum Next: Equatable {
+        case wait, cancel, flushModPreparation, prepareSaves
+        case launch(PreparedGameSaves)
+    }
+
+    var savesNeedPreparation: Self { .inputs }
+
+    func next(canPlay: Bool, checkingInputs: Bool, preparingMods: Bool, saving: Bool = false) -> Next {
+        if saving { return .wait }
+        guard canPlay else { return checkingInputs ? .wait : .cancel }
+        if preparingMods { return .flushModPreparation }
+        switch self {
+        case .inputs: return .prepareSaves
+        case .prepared(let saves): return .launch(saves)
+        }
+    }
 }
 
 struct PatchEntry: Identifiable, Equatable {
@@ -59,10 +92,20 @@ final class LauncherModel: ObservableObject {
     @Published var prefs: LauncherPrefs {
         didSet { prefsChanged(from: oldValue) }
     }
-    /// bbport.ini values edited by the form; written when the game starts.
-    @Published var game = GameSettings()
-    @Published var mods: [ModEntry] = []
-    @Published var patches: [PatchEntry] = []
+    /// Persist edits while idle; startup still synchronously commits the final state.
+    @Published var game = GameSettings() {
+        didSet { if game != oldValue { scheduleIniSave() } }
+    }
+    @Published var mods: [ModEntry] = [] {
+        didSet {
+            if maySaveEditedConfiguration && mods != oldValue {
+                saveModProfile(); scheduleModPreparation()
+            }
+        }
+    }
+    @Published var patches: [PatchEntry] = [] {
+        didSet { if maySaveEditedConfiguration && patches != oldValue { savePatchProfile() } }
+    }
 
     @Published private(set) var repoCheck = Check(level: .error, message: "")
     @Published private(set) var gameCheck = Check(level: .error, message: "")
@@ -99,6 +142,48 @@ final class LauncherModel: ObservableObject {
     private var gameCheckToken: UUID?
     private var checkingGameFolder: String?
     private var checkedGameFolder: String?
+    private var inputRevisions = LaunchInputRevisions()
+    private let inputMonitor = LaunchInputMonitor()
+    private var lastInputReport: Data?
+    @Published private var pendingPlay: PendingPlay?
+    private var modConfiguration: Data?
+    private var discoveredModNames: [String] = []
+    @Published private var modPreparationPending = false
+    private lazy var modPreparation: ModPreparation = {
+        let preparation = ModPreparation()
+        preparation.changed = { [weak self, weak preparation] in
+            guard let self, let preparation else { return }
+            self.modPreparationPending = preparation.pending
+            if !preparation.pending {
+                Task { @MainActor [weak self] in self?.refreshPendingInputs() }
+            }
+        }
+        return preparation
+    }()
+    private var initializingInputs = true
+    private var readingConfiguration = false
+    private var iniSaveTask: Task<Void, Never>?
+    private var modProfileSave = PendingJSONConfiguration()
+    private var patchProfileSave = PendingJSONConfiguration()
+    private var profileSaveError: String?
+    private var restoringPreferences = false
+    private var forceManagedInspection = Set<LaunchInputDomain>()
+    @Published private(set) var runtimeCapabilities = LauncherRuntime.legacy
+
+    private let cacheMaintenance = CacheMaintenance()
+
+    private var canMaintainCaches: Bool {
+        usesBuiltInEngine && runtimeCapabilities.isNativeArm64 && runtimeCapabilities.automaticMetalPreparation
+            && prefs.renderer == "metal" && prefs.cpuBackend == .fex
+    }
+
+    private func scheduleCacheMaintenance() {
+        cacheMaintenance.schedule { [weak self] in
+            guard let self, self.canMaintainCaches, self.canRequestPlay, self.pendingPlay == nil,
+                  let repo = self.engineURL else { return nil }
+            return (repo, self.environment())
+        }
+    }
 
     private init() {
         embeddedRepoPath = Bundle.main.object(forInfoDictionaryKey: "BBRepoPath") as? String
@@ -119,14 +204,18 @@ final class LauncherModel: ObservableObject {
             UserDefaults.standard.set(true, forKey: "optimizedFoldersImported")
         }
         prefs = initialPrefs
-        refreshChecks()
-        reloadRepositoryFiles()
+        loadedRepo = repoURL
+        reloadIni()
+        configureInputMonitor()
+        initializingInputs = false
+        scheduleCacheMaintenance()
+        refreshChecks(forceManaged: false)
         synchronizeOfflineRestore()
         let store = saveStore, online = prefs.online
         let legacy = dataURL.appendingPathComponent("online-user")
-        runSaveOperation({ try store.prepareMode(online: online, legacy: legacy) }) { [weak self] in
+        runSaveOperation({ try store.prepareMode(online: online, legacy: legacy) }, then: { [weak self] in
             if self?.prefs.cloudSaves == true { self?.synchronizeCloudSaves() }
-        }
+        })
     }
 
     // MARK: - Paths
@@ -153,7 +242,6 @@ final class LauncherModel: ObservableObject {
 
     var keyboardMap: KeyboardMap { KeyboardMap(ini: ini.values, prefs: prefs) }
 
-    var runtimeCapabilities: LauncherRuntime { LauncherRuntime.load(from: repoURL) }
     var profile: OptimizedProfile { OptimizedProfile(prefs: prefs, game: game, runtime: runtimeCapabilities) }
 
     static var applicationSupportURL: URL {
@@ -194,13 +282,19 @@ final class LauncherModel: ObservableObject {
 
     var canPlay: Bool {
         !isRunning && !saveBusy && !uiModBusy && !chineseTranslationBusy && !uiModStatus.blocksPlay
+            && !inputRevisions.needsCheck(.engine) && !inputRevisions.needsCheck(.game)
+            && (gameCheck.level != .ok || !inputRevisions.needsCheck(.uiMod))
+            && !inputRevisions.needsCheck(.translation)
             && (!prefs.usesCommunityChinese || chineseTranslationValid)
             && repoCheck.allowsPlay && gameCheck.allowsPlay
             && runtimeCapabilities.supports(renderer: prefs.renderer)
     }
 
 
+    var canRequestPlay: Bool { canPlay && pendingPlay == nil }
+
     var statusText: String {
+        if pendingPlay != nil && modPreparationPending { return L10n.key("Preparing game…") }
         if uiModBusy { return L10n.key("Checking or updating UI files…") }
         if uiModStatus.blocksPlay { return uiModStatus.message }
         if !isRunning && prefs.usesCommunityChinese {
@@ -233,44 +327,173 @@ final class LauncherModel: ObservableObject {
     }
 
     private func prefsChanged(from old: LauncherPrefs) {
+        guard !restoringPreferences else { return }
+        guard prefs != old else { return }
+        if !initializingInputs,
+           prefs.modsFolder != old.modsFolder || prefs.patchesFolder != old.patchesFolder || prefs.repoOverride != old.repoOverride {
+            guard flushProfileSaves() else {
+                restoringPreferences = true
+                prefs = old
+                restoringPreferences = false
+                return
+            }
+        }
         prefs.save(to: UserDefaults.standard)
+        // Initial INI normalization edits preferences before the event stream
+        // and the initial checks are ready. Do that one initial pass below.
+        guard !initializingInputs else { return }
         if prefs.renderer != old.renderer {
             normalizeRendererSettings()
-            refreshChecks()
         }
-        if prefs.uiLanguage != old.uiLanguage { refreshChecks() }
+        if prefs.renderer != old.renderer || prefs.cpuBackend != old.cpuBackend {
+            inputRevisions.changed([.engine])
+            refreshPendingInputs()
+        }
         if prefs.repoOverride != old.repoOverride {
+            configureInputMonitor()
             refreshChecks()
             if repoURL != loadedRepo { reloadRepositoryFiles() }
             return
         }
         if prefs.gameFolder != old.gameFolder {
             uiModStatus = UIModStatus()
-            refreshGameCheck()
+            inputRevisions.changed([.game, .uiMod])
         }
-        if prefs.ultrawide != old.ultrawide { refreshUIMod() }
-        if prefs.modsFolder != old.modsFolder { refreshMods() }
-        if prefs.patchesFolder != old.patchesFolder { refreshPatches() }
+        if prefs.ultrawide != old.ultrawide || prefs.uiModFolder != old.uiModFolder { inputRevisions.changed([.uiMod]) }
+        if prefs.modsFolder != old.modsFolder { inputRevisions.changed([.mods]) }
+        if prefs.patchesFolder != old.patchesFolder { inputRevisions.changed([.patches]) }
         if prefs.language != old.language || prefs.communityChinese != old.communityChinese
             || prefs.chineseSimplifiedFolder != old.chineseSimplifiedFolder
             || prefs.chineseTraditionalFolder != old.chineseTraditionalFolder {
-            refreshChineseTranslation()
+            inputRevisions.changed([.translation])
         }
+        if prefs.gameFolder != old.gameFolder || prefs.uiModFolder != old.uiModFolder
+            || prefs.modsFolder != old.modsFolder || prefs.patchesFolder != old.patchesFolder
+            || prefs.chineseTranslationFolder != old.chineseTranslationFolder { configureInputMonitor() }
+        refreshPendingInputs()
     }
 
     /// bbport.ini and the mod and patch lists of the current repository.
     private func reloadRepositoryFiles() {
         loadedRepo = repoURL
         reloadIni()
-        refreshMods()
-        refreshPatches()
     }
 
-    /// Cheap checks, also run when the app becomes active (a build may have finished meanwhile).
-    func refreshChecks() {
-        repoCheck = checkOptimizedEngine(repoURL, packaged: usesBuiltInEngine, renderer: prefs.renderer, cpuBackend: prefs.cpuBackend)
-        refreshGameCheck()
-        refreshChineseTranslation()
+    /// Explicit user check / upgrade boundary. Ordinary activation only drains events.
+    func refreshChecks(forceManaged: Bool = true) {
+        if forceManaged { forceManagedInspection.formUnion([.uiMod, .translation]) }
+        inputRevisions.changed(Set(LaunchInputDomain.allCases))
+        refreshPendingInputs()
+    }
+
+    private func managedConfirmation(repo: URL, python: String) -> ManagedInputConfirmation {
+        ManagedInputConfirmation(directory: dataURL.appendingPathComponent("input-confirmations"), python: python,
+            journalTool: repo.appendingPathComponent("native-runtime-tools/startup_change_journal.py"))
+    }
+
+    private func managedBinding(repo: URL, helper: String, values: [String: String]) -> [String: String]? {
+        guard let data = try? Data(contentsOf: repo.appendingPathComponent("SOURCE-PARITY.json")), data.count <= 1024 * 1024,
+              let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let files = document["effective_sources"] as? [String: String],
+              let identity = files[helper], identity.count == 64 else { return nil }
+        return values.merging(["helper": identity, "protocol": "managed-assets-v1"]) { _, rhs in rhs }
+    }
+
+    private func configureInputMonitor() {
+        func url(_ path: String) -> URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
+        var routes: [LaunchInputDomain: [URL]] = [
+            .mods: [modsFolderURL], .patches: [patchesFolderURL, patchesConfigURL],
+            .modSelection: [modsConfigURL],
+            .uiMod: [dataURL.appendingPathComponent("ui-mod-backups")]
+        ]
+        if !prefs.gameFolder.isEmpty {
+            let game = url(prefs.gameFolder)
+            routes[.mods, default: []].append(url(prefs.gameFolder + "-mods"))
+            routes[.game] = [game.appendingPathComponent("eboot.bin"), game.appendingPathComponent("sce_sys/param.sfo")]
+            routes[.uiMod, default: []].append(game.appendingPathComponent("dvdroot_ps4/menu"))
+        }
+        if !prefs.uiModFolder.isEmpty { routes[.uiMod, default: []].append(url(prefs.uiModFolder)) }
+        if !prefs.chineseTranslationFolder.isEmpty { routes[.translation] = [url(prefs.chineseTranslationFolder)] }
+        if let repo = repoURL {
+            routes[.engine] = [".packaged", "NATIVE-METAL.json", "BBCPU-COMPONENT.json", "GAME-PSO-COMPONENT.json",
+                "ARM64-LOCAL-PREPARATION.json", "tools/macos", "bin", "python/bin/python3", "deps-arm64", "out/native-05-checkout"].map { repo.appendingPathComponent($0) }
+            routes[.uiMod, default: []].append(repo.appendingPathComponent("scripts/ultrawide_ui.py"))
+            routes[.translation, default: []].append(repo.appendingPathComponent("scripts/chinese_translation.py"))
+            routes[.patches, default: []].append(repo.appendingPathComponent("patches/Bloodborne.xml"))
+        }
+        // Consume events from the previous selection before replacing its stream.
+        inputRevisions.changed(inputMonitor.takeChanges(flush: true))
+        inputMonitor.start(routes: routes) { [weak self] in
+            Task { @MainActor [weak self] in self?.refreshChangedInputs() }
+        }
+    }
+
+    func refreshChangedInputs(recheckWithoutMonitor: Bool = true) {
+        var changed = inputMonitor.takeChanges(flush: true)
+        if changed.contains(.game) { changed.insert(.uiMod) }
+        inputRevisions.changed(changed)
+        // An unavailable event service is unknown state, never a reuse proof.
+        if recheckWithoutMonitor && !inputMonitor.isAvailable {
+            inputRevisions.changed(Set(LaunchInputDomain.allCases))
+        }
+        refreshPendingInputs()
+    }
+
+    private func recordInputChecks(_ boundary: String) {
+        let report: [String: Any] = ["schema": 1, "boundary": boundary,
+            "event_service_available": inputMonitor.isAvailable, "domains": inputRevisions.report]
+        guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) else { return }
+        guard data != lastInputReport else { return }
+        let path = dataURL.appendingPathComponent("out/launch-input-checks.json")
+        try? FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do { try data.write(to: path, options: .atomic); lastInputReport = data } catch { }
+    }
+
+    private func refreshPendingInputs() {
+        guard !isRunning else { return }
+        if inputRevisions.needsCheck(.engine) {
+            let revision = inputRevisions.begin(.engine)
+            runtimeCapabilities = LauncherRuntime.load(from: repoURL)
+            repoCheck = checkOptimizedEngine(repoURL, packaged: usesBuiltInEngine, renderer: prefs.renderer, cpuBackend: prefs.cpuBackend, capabilities: runtimeCapabilities)
+            inputRevisions.complete(.engine, revision: revision)
+        }
+        if inputRevisions.needsCheck(.game) { refreshGameCheck() }
+        if inputRevisions.needsCheck(.translation) { refreshChineseTranslation() }
+        if inputRevisions.needsCheck(.uiMod), !inputRevisions.needsCheck(.game) { refreshUIMod() }
+        if inputRevisions.needsCheck(.mods) { refreshMods() }
+        else if inputRevisions.needsCheck(.modSelection) { refreshMods(rediscover: false) }
+        if inputRevisions.needsCheck(.patches) { refreshPatches() }
+        scheduleModPreparation()
+        recordInputChecks("state-update")
+        switch pendingPlay?.next(canPlay: canPlay, checkingInputs: checkingPlayInputs,
+                                 preparingMods: modPreparationPending, saving: saveBusy) {
+        case .flushModPreparation:
+            modPreparation.flush()
+        case .prepareSaves:
+            pendingPlay = nil
+            startGame()
+        case .launch(let saves):
+            pendingPlay = nil
+            startPreparedGame(saves, resumingInputChecks: true)
+        case .cancel:
+            pendingPlay = nil
+        case .wait, nil:
+            break
+        }
+    }
+
+    func invalidatePendingPlaySaves() {
+        pendingPlay = pendingPlay?.savesNeedPreparation
+    }
+
+    func resumePendingPlayAfterSave(succeeded: Bool) {
+        guard pendingPlay != nil, !saveBusy else { return }
+        if succeeded { refreshPendingInputs() }
+        else { pendingPlay = nil }
+    }
+
+    private var checkingPlayInputs: Bool {
+        checkingGameFolder != nil || uiModBusy || chineseTranslationBusy
     }
 
     func chooseChineseTranslation() {
@@ -288,31 +511,56 @@ final class LauncherModel: ObservableObject {
     private func refreshChineseTranslation(importing source: String? = nil) {
         guard !isRunning else { return }
         guard !chineseTranslationBusy else { return }
+        if source != nil { inputRevisions.changed([.translation]) }
+        let revision = inputRevisions.begin(.translation)
         let token = UUID()
         chineseTranslationToken = token
         chineseTranslationValid = false
         chineseTranslationProblem = nil
-        guard prefs.usesCommunityChinese || source != nil else { return }
+        guard prefs.usesCommunityChinese || source != nil else {
+            inputRevisions.complete(.translation, revision: revision); return
+        }
         let language = prefs.language
         let folder = source ?? prefs.chineseTranslationFolder
-        guard !folder.isEmpty, let repo = repoURL else { return }
+        guard !folder.isEmpty, let repo = repoURL else {
+            inputRevisions.complete(.translation, revision: revision); return
+        }
         let bundled = repo.appendingPathComponent("python/bin/python3").path
-        guard let python = FileManager.default.isExecutableFile(atPath: bundled) ? bundled : findPython() else { return }
+        guard let python = FileManager.default.isExecutableFile(atPath: bundled) ? bundled : findPython() else {
+            inputRevisions.complete(.translation, revision: revision); return
+        }
         let helper = ChineseTranslationHelper(repo: repo, python: python, data: dataURL)
+        let confirmation = managedConfirmation(repo: repo, python: python)
+        let binding = managedBinding(repo: repo, helper: "scripts/chinese_translation.py", values: ["language": language, "folder": folder])
+        let reuse = source == nil && forceManagedInspection.remove(.translation) == nil
         chineseTranslationBusy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try helper.run(source == nil ? "inspect" : "import", folder: folder, language: language) }
+            let result = Result {
+                try confirmation.inspect(name: "translation", binding: source == nil ? binding : nil,
+                    roots: [URL(fileURLWithPath: folder)], allowReuse: reuse) {
+                    try helper.run(source == nil ? "inspect" : "import", folder: folder, language: language)
+                }
+            }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.chineseTranslationToken == token else { return }
-                self.chineseTranslationBusy = false
+                guard let self else { return }
+                self.inputRevisions.finished(.translation, revision: revision)
+                guard self.chineseTranslationToken == token else { return }
+                if case .success(let confirmed) = result {
+                    self.inputRevisions.managed(.translation, reused: confirmed.reused, journalSeconds: confirmed.journalSeconds)
+                }
                 // A source, script or repository change invalidates an outstanding inspection.
                 guard self.repoURL == repo, self.prefs.language == language,
                       source != nil || self.prefs.chineseTranslationFolder == folder else {
+                    self.chineseTranslationBusy = false
                     self.refreshChineseTranslation()
                     return
                 }
+                if source == nil && self.inputRevisions.revision(.translation) != revision {
+                    self.chineseTranslationBusy = false; self.refreshPendingInputs(); return
+                }
                 switch result {
-                case .success(let report):
+                case .success(let confirmed):
+                    let report = confirmed.value
                     if source != nil {
                         if language == "10" { self.prefs.chineseTraditionalFolder = report.folder }
                         else { self.prefs.chineseSimplifiedFolder = report.folder }
@@ -321,6 +569,12 @@ final class LauncherModel: ObservableObject {
                 case .failure(let error):
                     self.chineseTranslationProblem = error.localizedDescription
                 }
+                // Saving a newly managed destination may dirty the selection.
+                // Only the captured revision is confirmed; pending events or
+                // a changed destination receive their own current inspection.
+                self.chineseTranslationBusy = false
+                self.inputRevisions.complete(.translation, revision: revision)
+                self.refreshPendingInputs()
             }
         }
     }
@@ -328,6 +582,7 @@ final class LauncherModel: ObservableObject {
     private func refreshGameCheck() {
         let path = prefs.gameFolder
         guard checkingGameFolder != path else { return }
+        let revision = inputRevisions.begin(.game)
         let token = UUID()
         gameCheckToken = token
         checkingGameFolder = path
@@ -339,16 +594,23 @@ final class LauncherModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let check = checkGameFolder(path)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.gameCheckToken == token, self.prefs.gameFolder == path else { return }
+                guard let self else { return }
+                self.inputRevisions.finished(.game, revision: revision)
+                guard self.gameCheckToken == token, self.prefs.gameFolder == path else { return }
                 self.checkingGameFolder = nil
+                guard self.inputRevisions.complete(.game, revision: revision) else {
+                    self.refreshPendingInputs(); return
+                }
                 self.checkedGameFolder = path
                 self.gameCheck = check
-                self.refreshUIMod()
+                self.refreshPendingInputs()
             }
         }
     }
 
     func reloadIni() {
+        let wasReading = readingConfiguration; readingConfiguration = true
+        defer { readingConfiguration = wasReading }
         ini = IniFile.load(iniURL)
         game = GameSettings(ini: ini.values)
         normalizeRendererSettings()
@@ -373,15 +635,37 @@ final class LauncherModel: ObservableObject {
             edits.append((key: "pad.r1", value: "rightshoulder,paddle3,paddle4"))
         }
         let text = ini.text(applying: edits)
-        try FileManager.default.createDirectory(at: iniURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try text.write(to: iniURL, atomically: true, encoding: .utf8)
+        try ConfigurationFiles.writeIfChanged(Data(text.utf8), to: iniURL)
         ini = IniFile.load(iniURL)
+    }
+
+    private var maySaveEditedConfiguration: Bool {
+        !initializingInputs && !readingConfiguration && !isRunning && hasRepository
+    }
+
+    private func scheduleIniSave() {
+        guard maySaveEditedConfiguration else { return }
+        iniSaveTask?.cancel()
+        iniSaveTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+            guard let self, self.maySaveEditedConfiguration else { return }
+            try? self.saveIni()
+            self.iniSaveTask = nil
+        }
+    }
+
+    private func flushIniSave() throws {
+        iniSaveTask?.cancel(); iniSaveTask = nil
+        try saveIni()
     }
 
     // MARK: - Folders
 
     func chooseGameFolder() {
         if let path = chooseFolder(message: L10n.key("Choose the game folder (with eboot.bin)"), startingAt: prefs.gameFolder) {
+            if prefs.gameFolder == path {
+                inputRevisions.changed([.game, .uiMod]); refreshPendingInputs(); return
+            }
             prefs.gameFolder = path
         }
     }
@@ -402,23 +686,47 @@ final class LauncherModel: ObservableObject {
 
     private func refreshUIMod() { requestUIMod("inspect") }
 
-    private func requestUIMod(_ action: String, candidate: String? = nil, playAfter: Bool = false) {
+    private func requestUIMod(_ action: String, candidate: String? = nil) {
         guard !isRunning, !uiModBusy, gameCheck.level == .ok, let repo = repoURL else { return }
+        if action != "inspect" { inputRevisions.changed([.uiMod]) }
+        let revision = inputRevisions.begin(.uiMod)
         let bundled = repo.appendingPathComponent("python/bin/python3").path
         guard let python = FileManager.default.isExecutableFile(atPath: bundled) ? bundled : findPython() else { return }
         let helper = UIModHelper(repo: repo, python: python, data: dataURL)
         let gamePath = prefs.gameFolder
         let selected = candidate ?? prefs.uiModFolder
         let wide = prefs.ultrawide
+        let confirmation = managedConfirmation(repo: repo, python: python)
+        let binding = managedBinding(repo: repo, helper: "scripts/ultrawide_ui.py",
+            values: ["game": gamePath, "folder": selected, "wide": String(wide)])
+        let gameURL = URL(fileURLWithPath: (gamePath as NSString).expandingTildeInPath)
+        let gameIdentity = ManagedInputConfirmation.digest(Data(LaunchInputMonitor.physicalPath(gameURL).utf8))
+        let backup = dataURL.appendingPathComponent("ui-mod-backups/" + gameIdentity)
+        // This is the launcher's own optional state directory, not a game
+        // asset. Give an empty install a stable, quiet journal root rather
+        // than watching every log/cache write in the data parent.
+        if !FileManager.default.fileExists(atPath: backup.path), LaunchInputMonitor.physicalPath(backup) == backup.path {
+            try? FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        var roots = [gameURL.appendingPathComponent("dvdroot_ps4/menu"), backup]
+        if !selected.isEmpty { roots.append(URL(fileURLWithPath: (selected as NSString).expandingTildeInPath)) }
+        let watchedRoots = roots
+        let reuse = action == "inspect" && forceManagedInspection.remove(.uiMod) == nil
         uiModBusy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var report = UIModStatus()
             var problem: String?
+            var work: ManagedInputConfirmation.Result<UIModStatus>?
             do {
-                report = try helper.run(action, game: gamePath, folder: selected)
-                if !wide && (report.enabled || report.needsRecovery) {
-                    report = try helper.run("disable", game: gamePath, folder: selected)
+                let confirmed = try confirmation.inspect(name: "ui-mod", binding: action == "inspect" ? binding : nil,
+                    roots: watchedRoots, allowReuse: reuse) {
+                    var current = try helper.run(action, game: gamePath, folder: selected)
+                    if !wide && (current.enabled || current.needsRecovery) {
+                        current = try helper.run("disable", game: gamePath, folder: selected)
+                    }
+                    return current
                 }
+                work = confirmed; report = confirmed.value
                 if candidate != nil && !report.folderValid { problem = report.message }
             } catch {
                 problem = error.localizedDescription
@@ -428,20 +736,31 @@ final class LauncherModel: ObservableObject {
             if !wide && (report.enabled || report.needsRecovery) { report.blocksPlay = true }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.uiModBusy = false
-                guard self.prefs.gameFolder == gamePath, self.repoURL == repo else {
-                    self.refreshUIMod()
+                self.inputRevisions.finished(.uiMod, revision: revision)
+                if let work { self.inputRevisions.managed(.uiMod, reused: work.reused, journalSeconds: work.journalSeconds) }
+                guard self.prefs.gameFolder == gamePath, self.repoURL == repo,
+                      self.prefs.ultrawide == wide,
+                      candidate != nil || self.prefs.uiModFolder == selected else {
+                    self.uiModBusy = false
+                    self.refreshPendingInputs()
                     return
+                }
+                // Keep the successful management action's chosen source even
+                // if its writes generated events. Inspect that CURRENT source
+                // next; never lose the new selection or confirm a newer epoch.
+                if problem == nil, let candidate, report.folderValid { self.prefs.uiModFolder = candidate }
+                guard self.inputRevisions.revision(.uiMod) == revision else {
+                    self.uiModBusy = false; self.refreshPendingInputs(); return
                 }
                 self.uiModStatus = report
                 if let problem {
                     self.uiModStatus.message = problem
                     self.uiModStatus.folderValid = false
                     self.uiModStatus.canEnable = false
-                } else if let candidate, report.folderValid {
-                    self.prefs.uiModFolder = candidate
                 }
-                if playAfter && problem == nil && !report.blocksPlay { self.startGame() }
+                self.uiModBusy = false
+                self.inputRevisions.complete(.uiMod, revision: revision)
+                self.refreshPendingInputs()
             }
         }
     }
@@ -453,20 +772,21 @@ final class LauncherModel: ObservableObject {
     }
 
     func chooseModsFolder() {
-        saveModProfile()
+        guard flushProfileSaves() else { return }
         if let path = chooseFolder(message: L10n.key("Choose the mods folder"), startingAt: modsFolderURL.path) {
             prefs.modsFolder = path
         }
     }
 
     func choosePatchesFolder() {
-        savePatchProfile()
+        guard flushProfileSaves() else { return }
         if let path = chooseFolder(message: L10n.key("Choose the patches folder"), startingAt: patchesFolderURL.path) {
             prefs.patchesFolder = path
         }
     }
 
     func chooseRepository() {
+        guard flushProfileSaves() else { return }
         if let path = chooseFolder(message: L10n.key("Choose the bbport repository (with tools/macos/run.sh)"),
                                    startingAt: repoURL?.path) {
             prefs.repoOverride = path
@@ -496,38 +816,63 @@ final class LauncherModel: ObservableObject {
 
     // MARK: - Mods (mods.json: {"order": [...], "disabled": [...]})
 
-    func refreshMods() {
+    func refreshMods(rediscover: Bool = true) {
+        // A filesystem notification may refer to the failed save itself or to
+        // an outside writer. Neither may replace a still-unsaved UI selection.
+        guard !modProfileSave.isPending else { return }
+        let wasReading = readingConfiguration; readingConfiguration = true
+        defer { readingConfiguration = wasReading }
+        let revision = rediscover ? inputRevisions.begin(.mods) : nil
+        let selectionRevision = inputRevisions.begin(.modSelection)
         let profile = readJSON(modsConfigURL)
+        modConfiguration = try? Data(contentsOf: modsConfigURL)
         let order = profile["order"] as? [String] ?? []
-        let disabled = Set(profile["disabled"] as? [String] ?? [])
-        let available = discoverMods(in: modsFolderURL)
-        let availableSet = Set(available)
-        var seen = Set<String>()
-        var names: [String] = []
+        let disabled = profile["disabled"] as? [String] ?? []
+        if rediscover { discoveredModNames = discoverMods(in: modsFolderURL) }
         // Saved order first; new folders are appended alphabetically (mods.py selected()).
-        for name in order + available where availableSet.contains(name) && !seen.contains(name) {
-            seen.insert(name)
-            names.append(name)
-        }
-        mods = names.map { ModEntry(name: $0, isOn: !disabled.contains($0)) }
+        mods = ModSelection.entries(available: discoveredModNames, order: order, disabled: disabled)
+            .map { ModEntry(name: $0.name, isOn: $0.isOn) }
+        // Normalize only at the initial/current selection event. Ordinary Play
+        // no longer re-reads and serializes an already-saved selection.
+        saveModProfile()
+        if let revision { inputRevisions.complete(.mods, revision: revision) }
+        inputRevisions.complete(.modSelection, revision: selectionRevision)
     }
 
-    func moveMod(_ name: String, by offset: Int) {
-        guard let index = mods.firstIndex(where: { $0.name == name }) else { return }
+    func moveMod(_ id: ModEntry.ID, by offset: Int) {
+        guard let index = mods.firstIndex(where: { $0.id == id }) else { return }
         let target = index + offset
         guard mods.indices.contains(target) else { return }
         mods.swapAt(index, target)
-        saveModProfile()
     }
 
     func saveModProfile() {
         guard hasRepository else { return }
-        writeJSON(["order": mods.map(\.name), "disabled": mods.filter { !$0.isOn }.map(\.name)], to: modsConfigURL)
+        do {
+            try modProfileSave.save(["order": mods.map(\.name), "disabled": mods.filter { !$0.isOn }.map(\.name)], to: modsConfigURL)
+            modConfiguration = try? Data(contentsOf: modsConfigURL)
+            clearRecoveredProfileSaveError()
+        } catch { profileSaveFailed(error) }
+    }
+
+    private func scheduleModPreparation() {
+        guard !initializingInputs, !readingConfiguration, !isRunning else { return }
+        let request: ModPreparationRequest?
+        if runtimeCapabilities.automaticMetalPreparation, canPlay, !modProfileSave.isPending,
+           !inputRevisions.needsCheck(.mods), !inputRevisions.needsCheck(.modSelection), let repo = repoURL {
+            request = ModPreparationRequest.make(repository: repo, environment: environment(), configuration: modConfiguration,
+                sourceRevisions: [LaunchInputDomain.mods, .game, .uiMod, .translation].map { inputRevisions.revision($0) })
+        } else { request = nil }
+        modPreparation.update(request)
     }
 
     // MARK: - Third-party patches (patches.json: the switches that differ from isEnabled)
 
     func refreshPatches() {
+        guard !patchProfileSave.isPending else { return }
+        let wasReading = readingConfiguration; readingConfiguration = true
+        defer { readingConfiguration = wasReading }
+        let revision = inputRevisions.begin(.patches)
         let profile = readJSON(patchesConfigURL)
         let enabled = Set(profile["enabled"] as? [String] ?? [])
         let disabled = Set(profile["disabled"] as? [String] ?? [])
@@ -539,6 +884,10 @@ final class LauncherModel: ObservableObject {
             return PatchEntry(key: meta.key, title: meta.name, subtitle: subtitle, note: meta.note,
                               enabledByDefault: meta.enabledByDefault, isOn: meta.name.hasPrefix("Resolution Patch ") ? false : isOn)
         }
+        // Preserve mandatory first-use/default normalization (including the
+        // disabled Resolution Patch rows), without repeating it at Play.
+        savePatchProfile()
+        inputRevisions.complete(.patches, revision: revision)
     }
 
     func savePatchProfile() {
@@ -551,7 +900,10 @@ final class LauncherModel: ObservableObject {
         for patch in patches where patch.isOn != patch.enabledByDefault {
             if patch.isOn { enabled.insert(patch.key) } else { disabled.insert(patch.key) }
         }
-        writeJSON(["enabled": enabled.sorted(), "disabled": disabled.sorted()], to: patchesConfigURL)
+        do {
+            try patchProfileSave.save(["enabled": enabled.sorted(), "disabled": disabled.sorted()], to: patchesConfigURL)
+            clearRecoveredProfileSaveError()
+        } catch { profileSaveFailed(error) }
     }
 
     private func readJSON(_ url: URL) -> [String: Any] {
@@ -560,12 +912,35 @@ final class LauncherModel: ObservableObject {
         return object
     }
 
-    private func writeJSON(_ object: [String: [String]], to url: URL) {
-        guard var data = try? JSONSerialization.data(withJSONObject: object,
-                                                     options: [.prettyPrinted, .sortedKeys]) else { return }
-        data.append(0x0A)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+    private func profileSaveFailed(_ error: Error) {
+        let failure = error as? PendingJSONConfiguration.Failure
+        let message = L10n.format("cannot write %@: %@", failure?.url.path ?? "", error.localizedDescription)
+        profileSaveError = message
+        state = .failed(message)
+        pendingPlay = nil
+    }
+
+    private func clearRecoveredProfileSaveError() {
+        guard let message = profileSaveError, !modProfileSave.isPending, !patchProfileSave.isPending else { return }
+        profileSaveError = nil
+        if state == .failed(message) { state = .idle }
+    }
+
+    /// Retry the captured edits, not a selection reconstructed from stale disk
+    /// data. Play and path changes proceed only after every pending save works.
+    @discardableResult
+    private func flushProfileSaves() -> Bool {
+        do {
+            let hadModSave = modProfileSave.isPending
+            try modProfileSave.flush()
+            if hadModSave { modConfiguration = try? Data(contentsOf: modsConfigURL) }
+            try patchProfileSave.flush()
+            clearRecoveredProfileSaveError()
+            return true
+        } catch {
+            profileSaveFailed(error)
+            return false
+        }
     }
 
     // MARK: - Environment for tools/macos/run.sh
@@ -636,10 +1011,16 @@ final class LauncherModel: ObservableObject {
     // MARK: - Running the game
 
     func play() {
-        guard canPlay else { return }
-        // Recheck on Play: downloaded files, backups, and the game can change outside the app.
-        if gameCheck.level == .ok { requestUIMod("inspect", playAfter: true) }
-        else { startGame() }
+        guard canRequestPlay else { return }
+        cacheMaintenance.yieldForPlay { [weak self] in self?.beginPlay() }
+    }
+
+    private func beginPlay() {
+        guard canRequestPlay else { return }
+        guard flushProfileSaves() else { return }
+        pendingPlay = .inputs
+        refreshChangedInputs()
+        recordInputChecks("play")
     }
 
     private func startGame() {
@@ -648,23 +1029,48 @@ final class LauncherModel: ObservableObject {
             state = .failed(L10n.key("The selected CPU backend is not included in this build.")); return
         }
         if prefs.cloudSaves {
-            synchronizeCloudSaves { [weak self] in self?.prepareGameSaves() }
+            synchronizeCloudSaves(selectionChanged: { [weak self] in self?.startGame() }) { [weak self] in
+                self?.prepareGameSaves()
+            }
         } else { prepareGameSaves() }
     }
 
     private func prepareGameSaves() {
         guard !isRunning, !saveBusy else { return }
         synchronizeOfflineRestore()
-        let store = saveStore, online = prefs.online
+        let store = saveStore
+        let saves = PreparedGameSaves(user: store.user, online: prefs.online)
         let legacy = dataURL.appendingPathComponent("online-user")
-        runSaveOperation({ try store.prepareMode(online: online, legacy: legacy, newSession: true) }) { [weak self] in self?.startPreparedGame() }
+        runSaveOperation({ try store.prepareMode(online: saves.online, legacy: legacy, newSession: true) },
+                         selectionChanged: { [weak self] in self?.startGame() }) { [weak self] in
+            self?.startPreparedGame(saves)
+        }
     }
 
-    private func startPreparedGame() {
-        guard process == nil, let repo = repoURL, repoCheck.allowsPlay, gameCheck.allowsPlay else { return }
+    private func startPreparedGame(_ saves: PreparedGameSaves, resumingInputChecks: Bool = false) {
+        guard process == nil else { return }
+        guard flushProfileSaves() else { return }
+        // Save preparation is asynchronous. Consume events that arrived in
+        // that interval before committing the original game launch. On resume,
+        // drain real events without restarting the fallback checks just completed.
+        refreshChangedInputs(recheckWithoutMonitor: !resumingInputChecks)
+        // Refresh may normalize a newly discovered selection and fail its save.
+        guard !modProfileSave.isPending, !patchProfileSave.isPending else { return }
+        guard canPlay, let repo = repoURL else {
+            if checkingPlayInputs { pendingPlay = .prepared(saves) }
+            return
+        }
+        if modPreparationPending {
+            pendingPlay = .prepared(saves); modPreparation.flush(); return
+        }
+        if saves != PreparedGameSaves(user: userFolderURL, online: prefs.online) {
+            startGame()
+            return
+        }
         let qaID = Bundle.main.bundleIdentifier ?? ""
         let isolatedQA = qaID.range(of: #"^io\.github\.bbport\.optimized\.options-qa\.arm64\.gui\.[0-9]+$"#, options: .regularExpression) != nil
         var env = runtimeCapabilities.launchEnvironment(environment(), isolatedQA: isolatedQA, cpuBackend: prefs.cpuBackend, compileJobs: prefs.cpuCompileJobs)
+        if canMaintainCaches { env["BB_ARM_IDLE_MAINTENANCE"] = "1" }
         if prefs.online {
             guard profile.onlineActive else {
                 state = .failed(L10n.key("Online play currently requires the Metal backend.")); return
@@ -681,10 +1087,8 @@ final class LauncherModel: ObservableObject {
             env["BB_COMMUNITY_SERVER"] = HuntersDream.game.absoluteString
             env["BB_CLIENT_VERSION"] = "BloodEchoes/\(appVersion)"
         }
-        saveModProfile()
-        savePatchProfile()
         do {
-            try saveIni()
+            try flushIniSave()
         } catch {
             state = .failed(L10n.format("cannot write %@: %@", String(describing: iniURL.path), String(describing: error.localizedDescription)))
             return
@@ -764,9 +1168,11 @@ final class LauncherModel: ObservableObject {
 
     /// The app is quitting: ask the game to stop, as the Linux launcher does on close.
     func prepareForQuit() {
+        cacheMaintenance.stop()
+        modPreparation.stop()
+        iniSaveTask?.cancel(); iniSaveTask = nil
         if process == nil {
-            saveModProfile()
-            savePatchProfile()
+            flushProfileSaves()
             try? saveIni()
         }
         process?.terminate()
@@ -802,6 +1208,8 @@ final class LauncherModel: ObservableObject {
         appendLines(["", bySignal ? "— the game was stopped (signal \(status)) —" : "— the game exited (code \(status)) —"])
         // Pick up changes made in the in-game menu (it saves bbport.ini).
         reloadIni()
+        refreshChangedInputs()
+        scheduleCacheMaintenance()
         if prefs.cloudSaves { synchronizeCloudSaves() }
         else { cleanSaveHistory() }
         return true

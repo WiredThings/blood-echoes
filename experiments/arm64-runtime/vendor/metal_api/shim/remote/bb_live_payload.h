@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <atomic>
+#if defined(__APPLE__) && __has_include(<os/os_sync_wait_on_address.h>)
+#include <cerrno>
+#include <os/os_sync_wait_on_address.h>
+#define BB_LIVE_SHARED_WAIT 1
+#endif
 #include <cstdint>
 #include <chrono>
 #include <thread>
@@ -30,6 +35,36 @@ struct LivePayloadShared {
  LivePayloadRetirement retirement{};
 };
 static_assert(sizeof(LivePayloadShared)<=256);
+// Both ends map the same shared word, possibly at different addresses.
+// A notification only shortens an existing poll. The caller must always
+// reload with acquire ordering and check the peer before taking any action.
+// Bound every wait by the original poll interval, even for a silent peer.
+inline void LiveWait(LivePayloadShared& s,std::uint32_t observed,unsigned us=50) {
+#if defined(BB_LIVE_SHARED_WAIT)
+ if(__builtin_available(macOS 14.4,*)){
+  static_assert(sizeof(s.stage)==4 && std::atomic<std::uint32_t>::is_always_lock_free);
+  const int saved=errno;
+  const int rc=os_sync_wait_on_address_with_timeout(&s.stage,observed,sizeof(s.stage),
+      OS_SYNC_WAIT_ON_ADDRESS_SHARED,OS_CLOCK_MACH_ABSOLUTE_TIME,us*1000ull);
+  const int error=errno;errno=saved;
+  if(rc>=0||error==ETIMEDOUT||error==EINTR)return;
+ }
+#endif
+ std::this_thread::sleep_for(std::chrono::microseconds(us));
+}
+inline void LivePublish(LivePayloadShared& s,std::uint32_t value) {
+ s.stage.store(value,std::memory_order_release);
+#if defined(BB_LIVE_SHARED_WAIT)
+ if(__builtin_available(macOS 14.4,*)){
+  const int saved=errno;
+  (void)os_sync_wake_by_address_all(&s.stage,sizeof(s.stage),OS_SYNC_WAKE_BY_ADDRESS_SHARED);
+  errno=saved;
+ }
+#endif
+}
+#ifdef BB_LIVE_SHARED_WAIT
+#undef BB_LIVE_SHARED_WAIT
+#endif
 struct LivePayloadReceipt {
  BbResourceLifetime::Tag owner{};
  RuntimeLiveMapping mapping{};
@@ -57,7 +92,7 @@ bool WithLivePayloadRequest(LivePayloadShared& s,LivePurpose purpose,BbPayload::
  s.required_traps=required_traps;s.granted_traps=0;
  s.expected={expected.address,expected.size,expected.generation,std::uint32_t(expected.domain),0};
  s.address=address;s.size=size;s.granted={};s.mapping={};s.journal_frontier=0;
- s.stage.store(LiveRequest,std::memory_order_release);
+ LivePublish(s,LiveRequest);
  const auto start=std::chrono::steady_clock::now();std::uint32_t stage;
  for(;;){
   stage=s.stage.load(std::memory_order_acquire);
@@ -66,7 +101,7 @@ bool WithLivePayloadRequest(LivePayloadShared& s,LivePurpose purpose,BbPayload::
    std::uint32_t value=LiveRequest;if(s.stage.compare_exchange_strong(value,LiveIdle,std::memory_order_acq_rel))return false;
   }
   if(peer_gone())return false; // confirmed peer death, process-local locks only
-  std::this_thread::sleep_for(std::chrono::microseconds(50));
+  LiveWait(s,stage);
  }
  if(stage!=LiveGranted){s.stage.store(LiveIdle,std::memory_order_release);return false;}
  const auto g=s.granted;
@@ -75,17 +110,17 @@ bool WithLivePayloadRequest(LivePayloadShared& s,LivePurpose purpose,BbPayload::
  bool ok=false;std::exception_ptr error;
  try{ok=body(receipt);}catch(...){error=std::current_exception();}
  s.completion_success=ok&&!error?1u:0u;
- s.stage.store(LiveComplete,std::memory_order_release);
+ LivePublish(s,LiveComplete);
  while((stage=s.stage.load(std::memory_order_acquire))!=LiveFinished&&stage!=LiveAborted){
   if(retire&&stage==LiveRetired){
    // Frontend STILL holds its original owner/mapping/trap lease. The local
    // mirror must be synchronized before a later native reassert can run.
    try{s.retirement_sync_success=(!sync_retirement||sync_retirement(s.retirement))?1u:0u;}
    catch(...){s.retirement_sync_success=0;if(!error)error=std::current_exception();}
-   s.stage.store(LiveRetirementSynced,std::memory_order_release);
+   LivePublish(s,LiveRetirementSynced);
   }
   if(peer_gone())return false;
-  std::this_thread::sleep_for(std::chrono::microseconds(50));
+  LiveWait(s,stage);
  }
  const auto retired=s.retirement;
  if(retirement)*retirement=retired;

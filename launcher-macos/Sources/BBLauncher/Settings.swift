@@ -502,10 +502,12 @@ struct GameSettings: Equatable {
 struct IniFile {
     var lines: [String] = []
     var values: [String: String] = [:]
+    var originalText: String? = nil
 
     static func load(_ url: URL) -> IniFile {
         var ini = IniFile()
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return ini }
+        ini.originalText = text
         var lines = text.components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }
         ini.lines = lines.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
@@ -526,12 +528,13 @@ struct IniFile {
     }
 
     func text(applying edits: [(key: String, value: String)]) -> String {
+        if let originalText, edits.allSatisfy({ values[$0.key] == $0.value }) { return originalText }
         var pending = edits
         var out: [String] = []
         for line in lines {
             if let setting = IniFile.split(line), let index = pending.firstIndex(where: { $0.key == setting.key }) {
-                out.append("\(setting.key)=\(pending[index].value)")
-                // A key listed twice in the file gets the new value both times, as in Python.
+                out.append(setting.value == pending[index].value ? line : "\(setting.key)=\(pending[index].value)")
+                // When edited, every occurrence gets the new value, as in Python.
                 continue
             }
             out.append(line)

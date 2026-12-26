@@ -123,6 +123,47 @@ int main(int argc,char**argv) {
     ti.ReadTessConstantBuffer(captured_constants); assert(captured_constants.ls_stride == 321);
     rejects([&] { compiled.info.ReadTessConstantBuffer(captured_constants); });
 
+    // Existing full owned capture still feeds the original runtime fields.
+    Shader::RuntimeInfo captured_runtime = tc->runtime;
+    Shader::TessellationCompileConstants full_semantics;
+    ti.InitTessRuntime(captured_runtime, &full_semantics);
+    assert(captured_runtime.sw.tcs.ls_stride == 321 && full_semantics.ls_stride.value() == 321);
+
+    auto semantic = std::make_shared<Shader::CompileSnapshot>(*tc);
+    semantic->tess.reset();
+    semantic->register_reads.clear();
+    semantic->hw_stage = Shader::HwStage::Hull;
+    semantic->sw_stage = Shader::SwStage::TessellationControl;
+    semantic->runtime.Initialize(semantic->hw_stage, semantic->sw_stage);
+    semantic->runtime.sw.tcs.ls_stride = 64;
+    semantic->runtime.sw.tcs.hs_output_cp_stride = 96;
+    semantic->runtime.sw.tcs.hs_output_base = 128;
+    semantic->tess_runtime_semantics = true;
+    auto semantic_info = semantic->MakeInfo();
+    auto semantic_runtime = semantic->runtime;
+    Shader::TessellationCompileConstants known;
+    semantic_info.InitTessRuntime(semantic_runtime, &known);
+    assert(known.ls_stride.value() == 64 && known.hs_cp_stride.value() == 96);
+    assert(semantic_runtime.sw.tcs.hs_output_base == 128);
+    rejects([&] { semantic_info.ReadTessConstantBuffer(captured_constants); });
+    semantic->tess = Shader::TessellationDataConstantBuffer{};
+    rejects([&] { semantic_info.InitTessRuntime(semantic_runtime); });
+    semantic->tess.reset();
+    semantic->hw_stage = Shader::HwStage::Vertex;
+    semantic->sw_stage = Shader::SwStage::TessellationEval;
+    semantic->runtime.Initialize(semantic->hw_stage, semantic->sw_stage);
+    semantic->runtime.sw.tes.hs_output_cp_stride = 160;
+    semantic_info = semantic->MakeInfo(); semantic_runtime = semantic->runtime;
+    semantic_info.InitTessRuntime(semantic_runtime, &known);
+    assert(!known.ls_stride && known.hs_cp_stride.value() == 160);
+    bool unknown_rejected = false;
+    try { (void)known.ls_stride.value(); }
+    catch (const std::bad_optional_access&) { unknown_rejected = true; }
+    assert(unknown_rejected);
+    rejects([&] { semantic_info.ReadTessConstantBuffer(captured_constants); });
+    semantic_runtime.sw_stage = Shader::SwStage::Vertex;
+    rejects([&] { semantic_info.InitTessRuntime(semantic_runtime); });
+
     Source too_large; too_large.code.resize(Shader::CompileSnapshot::MaxCodeBytes/4 + 1);
     too_large.info.pgm_base = too_large.Params().Base(); assert(!too_large.Capture());
     Source motion; motion.info.hw_stage = Shader::HwStage::Vertex;

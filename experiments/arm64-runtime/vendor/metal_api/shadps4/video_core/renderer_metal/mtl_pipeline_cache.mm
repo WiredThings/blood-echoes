@@ -162,34 +162,6 @@ ComputeShaderPipeline::ComputeShaderPipeline(const Shader::Info& info,
     stages[u32(Shader::SwStage::Compute)] = &info;
 }
 
-void GraphicsSerialization::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer writer{ar};
-    writer.Write(static_cast<u32>(vertex_attributes.size()));
-    for (const VertexAttribute& attribute : vertex_attributes) {
-        writer.Write(attribute.location);
-        writer.Write(static_cast<u32>(attribute.per_instance));
-        writer.Write(attribute.divisor);
-    }
-}
-
-bool GraphicsSerialization::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader reader{ar};
-    u32 count{};
-    reader.Read(count);
-    if (count > VideoCore::MaxVertexBufferCount) {
-        throw Serialization::CorruptData{"too many vertex attributes in the pipeline cache"};
-    }
-    vertex_attributes.resize(count);
-    for (VertexAttribute& attribute : vertex_attributes) {
-        u32 per_instance{};
-        reader.Read(attribute.location);
-        reader.Read(per_instance);
-        reader.Read(attribute.divisor);
-        attribute.per_instance = per_instance != 0;
-    }
-    return true;
-}
-
 static const char* CoreCacheTag(const VideoCore::BackendLimits& limits) {
     if (limits.two_level_bda) {
         if (ReadFloatRules() == FloatRules::Strict) return BB_MTL_HOST_NAMESPACE("metal-pt2-img2d-v2");

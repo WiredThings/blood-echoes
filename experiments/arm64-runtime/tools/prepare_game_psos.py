@@ -146,7 +146,14 @@ def dyld_gpu_image(line,expected_pid):
  return str(path.resolve(strict=True))
 
 def verify_loaded_gpu(loaded,identity):
- """Only one actual GPU DSO, bound to its expected path AND owned bytes SHA."""
+ """Enforce the admitted worker mode's observed renderer load edges."""
+ from gpu_candidate_identity import pso_worker_linkage
+ linkage=pso_worker_linkage(identity)
+ if linkage is not None:
+  # Native Actual() admits the whole loaded worker graph at the packet boundary.
+  # This supervisor additionally rejects any renderer reported during execution.
+  need(not loaded,'detached PSO worker loaded a renderer')
+  return dict(pso_worker_linkage=linkage,renderer_images=0)
  expected=Path(identity['library']).resolve(strict=True)
  need(set(loaded)=={str(expected)},'actual runtime GPU load edge changed')
  need(HEX.fullmatch(identity['library_sha256']),'expected GPU library SHA')
@@ -188,6 +195,7 @@ class LoadedGpuAdmission:
    return stamp(s)
   finally:os.close(fd)
  def verify(self,loaded,identity):
+  if 'pso_worker_linkage'in identity:return verify_loaded_gpu(loaded,identity)
   path=Path(identity['library']).resolve(strict=True)
   need(set(loaded)=={str(path)},'actual runtime GPU load edge changed')
   need(HEX.fullmatch(identity['library_sha256']),'expected GPU library SHA')
@@ -215,6 +223,8 @@ def prepare(config,*,services=None):
  for name,value in dict(phase='all',allow_compile=True,max_recipes=None,seconds=600,page_size=16,
                         progress_root=None,environment=None,retain_worker_scratch=False).items():
   if not hasattr(a,name):setattr(a,name,value)
+ repair_local=getattr(a,'repair_local',None)
+ need(repair_local is None or a.phase=='prepare','saved local environment is only for selected repair')
  native_services=services is None
  P=directory(a.project)  # Data root; imports remain in the loaded tools closure.
  from launcher_runtime_profile import kw,work,cache_root,code_bytes
@@ -251,7 +261,10 @@ def prepare(config,*,services=None):
  if not progress.exists():progress.mkdir(mode=0o700)
  directory(progress)
  code_args={'code_owners':(0,os.getuid())}if runtime_profile is not None else{}
- require_no_games();identity=services['resolve_identity'](a.worker,runtime_profile.bundle.stage if runtime_profile is not None else P,**code_args);need(identity['library_sha256']==a.library_sha256,'actual selected worker library SHA')
+ require_no_games()
+ if native_services and runtime_profile is not None:identity=runtime_profile.native_identity(a.worker)
+ else:identity=services['resolve_identity'](a.worker,runtime_profile.bundle.stage if runtime_profile is not None else P,**code_args)
+ need(identity['library_sha256']==a.library_sha256,'actual selected worker renderer identity')
  layout=services['load_layout'](a.layout,a.source_root,a.layout_sha256,**code_args)
  worker_sha=code_bytes(runtime_profile.code(a.worker),limit=32*MAX_BLOB,content=False)[1]['sha256']if runtime_profile is not None else sha(owned(Path(a.worker).resolve(strict=True),32*MAX_BLOB))
  provided=dict(os.environ if a.environment is None else a.environment)
@@ -262,6 +275,9 @@ def prepare(config,*,services=None):
  context=dict(worker_sha256=worker_sha,library_sha256=a.library_sha256,layout_sha256=a.layout_sha256,
               cohort=a.cohort,options_identity=digest(compiler_options),artifact_cache_dir=str(artifact),
               runner_sha256=sha(Path(__file__).read_bytes()))
+ actual_code_context=dict(context)
+ from compilation_domains import pipeline_context
+ context=pipeline_context(context,getattr(a,'native_compilation_domains',None),layout)
  if getattr(a,'options_identity',None):need(HEX.fullmatch(a.options_identity),'declared options identity')
  selection_provenance=dict(effective_options=effective_options,declared_options_identity=getattr(a,'options_identity',None))
  observer=services.get('observer') or services['observer_factory']()
@@ -274,7 +290,7 @@ def prepare(config,*,services=None):
  samples_path=run/'samples.jsonl';outcomes_path=run/'outcomes.jsonl';events_path=run/'events.jsonl'
  builder_tmp=fresh(run,'local-builder-tmp');result={}
  session_factory=services.get('builder_session_factory');builder_session=session_factory(builder_tmp,**kw(runtime_profile))if session_factory else None
- validation_anchor=None;validation_environment=None
+ validation_anchor=None;validation_environment=None;repair_anchor=None
  batch_worker=None;batch_scope=None;batch_api=None;batch_enabled=False;recipe_schedules=None
  batch_stats=dict(capability_schema=0,processes=0,recipes=0,failed_recipes=0,max_recipes=16,legacy_fallback=True)
  loaded_admission=LoadedGpuAdmission()
@@ -308,7 +324,7 @@ def prepare(config,*,services=None):
   old=batch_worker;batch_worker=None;batch_scope=None
   if old is not None:old.close(abort=abort)
  def prep_phase(phase,guard):
-  nonlocal stop_error,validation_anchor,validation_environment
+  nonlocal stop_error,validation_anchor,validation_environment,repair_anchor
   close_batch()  # Never inherit record/load/build/snapshot environments.
   if phase=='record'and builder_session is not None:builder_session.invalidate('record-phase')
   class BuilderGuard:
@@ -322,6 +338,15 @@ def prepare(config,*,services=None):
   if phase in('snapshot','verify'):
    try:
     guard();current=digest(phase_env.get('prepare',{}))
+    if repair_anchor is not None:
+     from quick_restart_preparation import registered_local
+     from startup_change_journal import unchanged
+     local,roots,journal=repair_anchor
+     if phase=='snapshot':
+      return dict(status='environment-captured',environment_identity=current)
+     valid=(phase_env['prepare']==local and registered_local(local,BuilderGuard().check)
+            and unchanged(journal,roots))
+     return dict(status='environment-verified'if valid else'changed',environment_identity=current,read_only_verification=True)
     if phase=='snapshot':
      if validation_anchor is not None:validation_anchor.close()
      validation_anchor=builder_session.begin_validation(gpu/'local-metal',a.cohort,BuilderGuard())if builder_session is not None else None
@@ -332,6 +357,30 @@ def prepare(config,*,services=None):
    except services['builder_stopped']as error:
     if stop_error is not None:raise stop_error
     raise Stopped('environment verification safety stop: '+str(error))from error
+  if phase=='prepare'and repair_local is not None:
+   from quick_restart_preparation import local_selection,registered_local
+   from startup_change_journal import query
+   try:
+    selected=local_selection(repair_local,gpu,a.cohort)
+    if selected is not None:
+     local,roots=selected
+     # Native load checks indexed libraries before loose pairs. Include the
+     # exact selected container, or fence its creation in an older cache.
+     folder=roots[0].parent
+     container=folder/'library-containers-v1'/local['BB_MTL_LOCAL_AOT_BUILD_ID']
+     watched=next(path for path in (container,container.parent,folder) if os.path.lexists(path))
+     roots.append(directory(watched))
+     checked=BuilderGuard().check
+     checked(preflight=True);journal=query(roots)
+     if journal is not None and registered_local(local,checked):
+      repair_anchor=(local,roots,journal);phase_env[phase]=local
+      return dict(status='prepared',effective='load',reason='registered-repair-environment',
+                  builder_invoked=False,requests=0,built=0,skipped=0)
+   except services['builder_stopped']as error:
+    if stop_error is not None:raise stop_error
+    raise Stopped('repair environment safety stop: '+str(error))from error
+   except (OSError,ValueError,KeyError,TypeError):
+    pass # Original builder still owns unproved or changed inputs.
   def builder(root,cohort,**kwargs):
    if native_services:kwargs['progress']=lambda v:print('Metal preparation work: '+json.dumps(v),flush=True)
    if builder_session is not None:
@@ -411,10 +460,13 @@ def prepare(config,*,services=None):
   if native_services and a.phase=='all' and a.max_recipes is None:
    from pso_startup_schedule import Schedule
    from game_pso_queue import fingerprint
-   from compilation_domains import pso_schedule_identity,current_pso_schedule_identity
+   from compilation_domains import pso_schedule_identity,current_pso_schedule_identity,recipe_schedule_identity
    code_identity=(pso_schedule_identity(runtime_profile.bundle.local['runtime_tools'])if runtime_profile is not None
        else current_pso_schedule_identity(Path(__file__).parent))
    if code_identity is not None:
+    from quick_restart_preparation import repair_queue_tool_identity
+    files=code_identity['files'];name='prepare_game_psos.py'
+    files[name]=repair_queue_tool_identity(files[name])
     schedule=Schedule(a.manifest,context=context,environment=provided,gpu=gpu,artifact=artifact,progress=progress,
         code_identity=code_identity,rows=rows,fingerprint=fingerprint,check=check,selective=True)
   result=schedule.reuse()if schedule is not None else None
@@ -422,7 +474,8 @@ def prepare(config,*,services=None):
    if native_services and a.phase=='all'and a.max_recipes is None and code_identity is not None:
     try:
      from recipe_preparation_schedule import Recipes
-     recipe_schedules=Recipes(context=context,environment=provided,gpu=gpu,artifact=artifact,progress=progress,code_identity=code_identity,check=check)
+     recipe_schedules=Recipes(context=context,environment=provided,gpu=gpu,artifact=artifact,progress=progress,code_identity=recipe_schedule_identity(code_identity),check=check,layout=layout,
+        proof_sink=schedule.accept_recipe if schedule is not None else None)
     except(OSError,ValueError,KeyError,TypeError,sqlite3.DatabaseError):pass # Optional schedule; existing native queue remains authoritative.
    discover_batch()
    result=run_manifest(a.manifest,progress_root=progress,context=context,execute=execute,prepare_phase=prep_phase,check=check,
@@ -445,15 +498,19 @@ def prepare(config,*,services=None):
   except (ValueError,OSError,Stopped,Deferred)as error:
    result.update(status='stopped'if isinstance(error,(Stopped,Deferred))else'failed',error='batch terminal verification: '+str(error),full_manifest_preparation_verified=False)
   result['native_batch']=dict(batch_stats)
+  if repair_anchor is not None:result['repair_local_environment_reused']=True
   result['loaded_gpu_admission']=dict(loaded_admission.stats)
   if validation_anchor is not None:validation_anchor.close()
   if builder_session is not None:
    builder_session.close();result['builder_session']=dict(builder_session.stats)
   if recipe_schedules is not None:
    result['recipe_schedule']=dict(recipe_schedules.stats,refusal_reasons=dict(recipe_schedules.refusal_reasons));recipe_schedules.close()
+  if schedule is not None:
+   if schedule.selected is not None:result['selected_batch_schedule']=dict(schedule.selected.stats)
+   schedule.close()
   result.update(before=before,after=observer.system()if policy is not None else None,samples_preview=samples,sample_count=sample_count,samples_jsonl=str(samples_path),
     memory_policy=policy_type.MANIFEST if policy_type is not None else dict(qa_stops=False,mode='application-preparation'),wall_seconds=clock()-start,outcomes_preview=outcomes,outcome_count=outcome_count,
-    outcomes_jsonl=str(outcomes_path),events_jsonl=str(events_path),worker_identity=identity,current_context=context,selection_provenance=selection_provenance,
+    outcomes_jsonl=str(outcomes_path),events_jsonl=str(events_path),worker_identity=identity,current_context=context,actual_code_context=actual_code_context,selection_provenance=selection_provenance,
     runtime_cache_import_allowed=False,actual_final_read_admission=False,game_started=False)
   (run/'result.json').write_text(json.dumps(result,indent=2)+'\n');observer.close()
  return result

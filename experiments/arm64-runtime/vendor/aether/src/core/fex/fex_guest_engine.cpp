@@ -1276,7 +1276,6 @@ bool PrototypeQueryUnwindBoundary(uintptr_t* owner,unsigned* depth,uintptr_t* rs
  const auto& e=ActiveFexExecution;
  return e.Thread&&e.Syscalls&&e.Syscalls->UnwindBoundary(owner,depth,rsp);
 }
-
 bool PrototypeQueryLiveGuestRip(uint64_t host_pc,uint64_t* out_rip) noexcept {
  const auto& e=ActiveFexExecution;
  if(!out_rip||!e.Context||!e.Thread||!e.Context->IsAddressInCodeBuffer(e.Thread,host_pc))return false;

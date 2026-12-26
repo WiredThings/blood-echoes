@@ -79,7 +79,8 @@ try:
  nested=run('actual-nested-fex',[str(binary),str(boot),'--nested-only'],env=env,expected=74,seconds=15)
  lines=[json.loads(line)for line in ordinary.splitlines()if line.startswith('{')];assert lines[-1]['real_fex']and lines[-1]['actual_hle_adapter']and not lines[-1]['signal_imports_registered']and lines[-1]['cases']==16 and lines[-1]['assertions']>=265,lines
  rows=[json.loads(line)for line in nested.splitlines()if line.startswith('{')];assert rows[-1]['restoration_rejected']and rows[-1]['depth']==2 and not rows[-1]['launcher_restart_emitted']
- report.update(status='passed',ordinary=lines[-1],nested=rows[-1],executable_sha256=sha(binary),private_embedding_archive_sha256=sha(archive))
+ report.update(ordinary=lines[-1],nested=rows[-1])
+ report.update(status='passed',executable_sha256=sha(binary),private_embedding_archive_sha256=sha(archive))
 finally:
  report.update(steps=steps,after=observer.system(),seconds=time.monotonic()-start,samples=samples,prepared_archive_unchanged=sha(B/'libbb_fex_embedding.a')==original_archive,source_unchanged=all(sha(p)==h for p,h in source_hashes.items()))
  (X/'result.json').write_text(json.dumps(report,indent=2)+'\n');observer.close()

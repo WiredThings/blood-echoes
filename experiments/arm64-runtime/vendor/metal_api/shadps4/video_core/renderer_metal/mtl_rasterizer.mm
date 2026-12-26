@@ -248,8 +248,16 @@ Rasterizer::Rasterizer(Device& device_, Scheduler& scheduler_, Runtime& runtime_
 
     if (DrawPipeWanted()) {
         constant_ring = std::make_unique<VideoCore::ConstantRing>(runtime);
+        // The draw pipe records on its own long-lived C++ thread. Metal
+        // bindings create autoreleased temporaries outside the replay pool.
+        // Drain here, after the packet returns and before retiring its slot.
         draw_pipe = std::make_unique<Vulkan::DrawPipe>(
-            &RunDrawPacket, static_cast<VideoCore::RasterizerCore*>(this));
+            [](void* context, const u8* data, u32 size) {
+                @autoreleasepool {
+                    RunDrawPacket(context, data, size);
+                }
+            },
+            static_cast<VideoCore::RasterizerCore*>(this));
     }
     // This thread joins the texture binding helper before it changes image state.
     runtime.SetImageAccessHook(&JoinBindHelper, static_cast<VideoCore::RasterizerCore*>(this));

@@ -31,6 +31,7 @@ struct MemorySink:Sink {std::vector<std::byte>b;void Raw(std::span<const std::by
 struct FileSink:Sink {int fd;CC_SHA256_CTX hash;explicit FileSink(int f):fd(f){CC_SHA256_Init(&hash);}void Raw(std::span<const std::byte>b)override{CC_SHA256_Update(&hash,b.data(),b.size());size_t at=0;while(at<b.size()){auto n=write(fd,b.data()+at,b.size()-at);if(n<0&&errno==EINTR)continue;Need(n>0,"compound pending write");at+=n;}}Digest Finish(){Digest d;CC_SHA256_Final(d.data(),&hash);return d;}};
 struct Input {
  size_t bytes{},limit{},extra{};explicit Input(size_t max,size_t external=0):limit(max),extra(external){}virtual~Input()=default;virtual void Raw(std::span<std::byte>)=0;
+ virtual void Finish(){}
  void Get(std::span<std::byte>b){Need(bytes<=limit&&b.size()<=limit-bytes,"compound field span");bytes+=b.size();Raw(b);}uint8_t U8(){std::byte b;Get({&b,1});return std::to_integer<uint8_t>(b);}uint32_t U32(){uint32_t n=0;for(unsigned i=0;i<4;++i)n|=uint32_t(U8())<<(8*i);return n;}uint64_t U64(){uint64_t n=0;for(unsigned i=0;i<8;++i)n|=uint64_t(U8())<<(8*i);return n;}
  template<class A>void Array(A&a){Get(std::as_writable_bytes(std::span(a)));}
  size_t variable{};void Charge(size_t n){constexpr size_t fixed=sizeof(Companion)+IoReserveBytes+BbFetchCapture::MaxStageBytes+32*(sizeof(Shader::Gcn::VertexAttribute)+sizeof(Shader::CompileSnapshot::RegisterRead)+sizeof(Attribute)+sizeof(RegisterRead));Need(extra<=MaxItemBytes-fixed&&variable<=MaxItemBytes-fixed-extra&&n<=MaxItemBytes-fixed-extra-variable,"decoded companion allocation budget");variable+=n;}
@@ -38,7 +39,38 @@ struct Input {
  std::vector<std::byte>Small(size_t max){auto n=U32();Need(n<=max&&n<=limit-bytes,"compound bounded field");std::vector<std::byte>b(n);Get(b);return b;}
 };
 struct MemoryInput:Input {std::span<const std::byte>b;MemoryInput(std::span<const std::byte>v,size_t ext):Input(v.size(),ext),b(v){}void Raw(std::span<std::byte>out)override{std::memcpy(out.data(),b.data()+bytes-out.size(),out.size());}};
-struct FileInput:Input {int fd;FileInput(int f,size_t n):Input(n),fd(f){}void Raw(std::span<std::byte>b)override{size_t at=0;while(at<b.size()){auto n=read(fd,b.data()+at,b.size()-at);if(n<0&&errno==EINTR)continue;Need(n>0,"compound read");at+=n;}}};
+void Fully(int fd,std::span<std::byte>b){size_t at=0;while(at<b.size()){auto n=read(fd,b.data()+at,b.size()-at);if(n<0&&errno==EINTR)continue;Need(n>0,"compound bounded read");at+=n;}}
+struct FileInput:Input {
+ int fd;
+ Digest expected;
+ CC_SHA256_CTX hash;
+ std::array<std::byte,64*1024> buffer;
+ size_t unread,cursor{},available{};
+ FileInput(int f,size_t n,const Digest& digest):Input(n),fd(f),expected(digest),unread(n){CC_SHA256_Init(&hash);}
+ void Raw(std::span<std::byte> out)override{
+  while(!out.empty()){
+   if(cursor==available){
+    available=std::min(unread,buffer.size());
+    Need(available>0,"compound payload exhausted");
+    auto chunk=std::span(buffer).first(available);
+    Fully(fd,chunk);
+    CC_SHA256_Update(&hash,chunk.data(),chunk.size());
+    unread-=available;
+    cursor=0;
+   }
+   const auto count=std::min(out.size(),available-cursor);
+   std::memcpy(out.data(),buffer.data()+cursor,count);
+   cursor+=count;
+   out=out.subspan(count);
+  }
+ }
+ void Finish()override{
+  Need(unread==0&&cursor==available,"compound incomplete payload");
+  Digest actual;
+  CC_SHA256_Final(actual.data(),&hash);
+  Need(actual==expected,"compound payload digest mismatch");
+ }
+};
 void Payload(Sink&w,const Companion&c){
  const auto&e=c.record.expected.environment;for(auto*d:{&e.game,&e.compiler,&e.abi,&e.compile_inputs})w.Array(*d);w.Array(CanonicalProfile(c.input.profile));w.U64(c.input.hash);w.U32(uint32_t(c.input.hw_stage));w.U32(uint32_t(c.input.sw_stage));for(auto n:{c.input.start.unified,c.input.start.buffer,c.input.start.user_data})w.U32(n);w.U64(c.input.program_base);
  for(auto*r:{&c.input.runtime,&c.runtime_after}){auto b=BbFetchCapture::CanonicalRuntime(*r);w.U32(b.size());w.Put(b);}w.Array(c.bb_environment);for(auto n:c.masks)w.U64(n);
@@ -76,14 +108,19 @@ Companion ReadPayload(Input&r,const SourceRequirement&source){
  c.input.fetch.emplace();auto&f=*c.input.fetch;f.size=r.U32();f.vertex_offset_sgpr=int8_t(r.U8());f.instance_offset_sgpr=int8_t(r.U8());auto n=r.U32();Need(n&&n<=MaxAttributes,"companion fetch count");f.attributes.resize(n);for(auto&a:f.attributes){a.semantic=r.U8();a.dest_vgpr=r.U8();a.num_elements=r.U8();a.sgpr_base=r.U8();a.dword_offset=r.U8();a.instance_data=r.U8();a.inst_offset=r.U8();a.data_format=r.U8();a.num_format=r.U8();}
  n=r.U32();Need(n&&n<=MaxAttributes,"companion raw read count");c.input.register_reads.resize(n);for(auto&read:c.input.register_reads){read.pointer_index=r.U32();read.dword_offset=r.U32();std::array<uint32_t,4>words;r.Array(words);std::memcpy(&read.buffer,words.data(),16);}
  auto raw=r.Small(MaxRecordBytes);auto generated=FromSnapshot(c.input,e);c.record=BbFetchStore::Decode(raw,generated.expected);Need(c.record==generated,"compound raw Record and Snapshot differ");if(r.U8()){c.association.emplace();auto&a=*c.association;a.program_hash=r.U64();a.permutation=r.U64();a.permutation_hash=r.U64();a.hardware_stage=r.U32();a.logical_stage=r.U32();a.reference_origin=r.U32();a.canonical_spec=r.Small(BbFetchCapture::MaxStageBytes);}
- Need(r.bytes==r.limit,"compound trailing payload");Validate(c,source);Need(MemoryBytes(c)+r.extra<=MaxItemBytes,"compound decoder combined memory bound");return c;
+ Need(r.bytes==r.limit,"compound trailing payload");r.Finish();Validate(c,source);Need(MemoryBytes(c)+r.extra<=MaxItemBytes,"compound decoder combined memory bound");return c;
 }
 std::array<std::byte,HeaderBytes>Header(size_t length,const Digest&sha){MemorySink w;for(char c:std::string_view("BEFCOMP1"))w.U8(c);w.U32(1);w.U32(0);w.U64(length);w.Array(sha);Need(w.b.size()==HeaderBytes,"compound header size");std::array<std::byte,HeaderBytes>b;std::copy(w.b.begin(),w.b.end(),b.begin());return b;}
 std::pair<size_t,Digest>ReadHeader(std::span<const std::byte>b,size_t file_bytes){Need(b.size()==HeaderBytes&&file_bytes<=MaxItemBytes,"compound file bound");MemoryInput r(b,0);for(char c:std::string_view("BEFCOMP1"))Need(r.U8()==uint8_t(c),"compound magic");Need(r.U32()==1&&r.U32()==0,"compound version/flags");auto n=r.U64();Digest sha;r.Array(sha);Need(n==file_bytes-HeaderBytes&&n>0&&Nonzero(sha),"compound payload length");return{n,sha};}
-void Fully(int fd,std::span<std::byte>b){size_t at=0;while(at<b.size()){auto n=read(fd,b.data()+at,b.size()-at);if(n<0&&errno==EINTR)continue;Need(n>0,"compound bounded read");at+=n;}}
 struct stat FileShape(int fd){struct stat st{};Need(fstat(fd,&st)==0&&Owned(st,false)&&st.st_size>=HeaderBytes&&uint64_t(st.st_size)<=MaxItemBytes,"owned bounded compound file");return st;}
-void Stable(const struct stat&a,const struct stat&b){Need(a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_size==b.st_size&&a.st_mtimespec.tv_sec==b.st_mtimespec.tv_sec&&a.st_mtimespec.tv_nsec==b.st_mtimespec.tv_nsec,"compound changed during read");}
-std::pair<size_t,Digest>CheckFile(int fd){auto before=FileShape(fd);Need(lseek(fd,0,SEEK_SET)==0,"compound seek header");std::array<std::byte,HeaderBytes>h;Fully(fd,h);auto[payload,expected]=ReadHeader(h,before.st_size);CC_SHA256_CTX hash;CC_SHA256_Init(&hash);std::array<std::byte,65536>chunk;size_t left=payload;while(left){auto n=std::min(left,chunk.size());Fully(fd,std::span(chunk).first(n));CC_SHA256_Update(&hash,chunk.data(),n);left-=n;}Digest actual;CC_SHA256_Final(actual.data(),&hash);Need(actual==expected,"compound payload digest mismatch");Stable(before,FileShape(fd));return{payload,expected};}
+void Stable(const struct stat&a,const struct stat&b){
+ Need(a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_size==b.st_size&&
+      a.st_mtimespec.tv_sec==b.st_mtimespec.tv_sec&&a.st_mtimespec.tv_nsec==b.st_mtimespec.tv_nsec&&
+      a.st_ctimespec.tv_sec==b.st_ctimespec.tv_sec&&a.st_ctimespec.tv_nsec==b.st_ctimespec.tv_nsec,
+      "compound changed during read");
+}
+std::pair<size_t,Digest>ReadFileHeader(int fd,size_t size){std::array<std::byte,HeaderBytes>h;Fully(fd,h);return ReadHeader(h,size);}
+std::pair<size_t,Digest>CheckFile(int fd){auto before=FileShape(fd);Need(lseek(fd,0,SEEK_SET)==0,"compound seek header");auto[payload,expected]=ReadFileHeader(fd,before.st_size);CC_SHA256_CTX hash;CC_SHA256_Init(&hash);std::array<std::byte,65536>chunk;size_t left=payload;while(left){auto n=std::min(left,chunk.size());Fully(fd,std::span(chunk).first(n));CC_SHA256_Update(&hash,chunk.data(),n);left-=n;}Digest actual;CC_SHA256_Final(actual.data(),&hash);Need(actual==expected,"compound payload digest mismatch");Stable(before,FileShape(fd));return{payload,expected};}
 Fd Lock(int dir){Fd fd(openat(dir,".lock",O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600));struct stat st{};Need(fd.n>=0&&fstat(fd.n,&st)==0&&Owned(st,false),"compound owned lock");Need(flock(fd.n,LOCK_EX|LOCK_NB)==0,"compound store busy");return Fd(fd.Release());}
 void Budget(int dir,Limits limits,size_t next){int scan=openat(dir,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);Need(scan>=0,"compound budget directory");DIR*d=fdopendir(scan);if(!d){close(scan);throw std::runtime_error("compound budget stream");}size_t total=0,files=0;bool ok=true;errno=0;while(auto*ent=readdir(d)){std::string name=ent->d_name;if(name=="."||name==".."||name==".lock")continue;struct stat st{};if(++files>limits.files||fstatat(dir,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)||!Owned(st,false)||st.st_size<0||uint64_t(st.st_size)>MaxItemBytes||size_t(st.st_size)>limits.bytes-total){ok=false;break;}total+=st.st_size;}if(errno)ok=false;closedir(d);Need(ok&&files<limits.files&&next<=limits.bytes-total,"compound store budget exhausted; no eviction");}
 }
@@ -109,5 +146,5 @@ bool Store::Write(const Companion&c,const SourceRequirement&s,std::string&error,
  error.clear();Need(directory>=0,"closed companion store");Validate(c,s);auto lock=Lock(directory);Need(!cancel(),"companion publication cancelled");CountSink count;Payload(count,c);Budget(directory,limits,count.bytes+HeaderBytes);const auto name=Key(c)+".befetchc";struct stat old{};if(fstatat(directory,name.c_str(),&old,AT_SYMLINK_NOFOLLOW)==0)Need(Owned(old,false)&&old.st_size<=MaxItemBytes,"owned prior compound target");else Need(errno==ENOENT,"compound target stat");static std::atomic<uint64_t>sequence{};temp=".pending-"+std::to_string(getpid())+"-"+std::to_string(sequence++);Fd fd(openat(directory,temp.c_str(),O_CREAT|O_EXCL|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600));Need(fd.n>=0,"exclusive companion temp");owns=true;
  std::array<std::byte,HeaderBytes>zero{};size_t at=0;while(at<zero.size()){auto n=write(fd.n,zero.data()+at,zero.size()-at);if(n<0&&errno==EINTR)continue;Need(n>0,"compound header reserve");at+=n;}FileSink sink(fd.n);Payload(sink,c);Need(sink.bytes==count.bytes,"compound streaming extent");auto hash=sink.Finish();auto header=Header(count.bytes,hash);at=0;while(at<header.size()){auto n=pwrite(fd.n,header.data()+at,header.size()-at,at);if(n<0&&errno==EINTR)continue;Need(n>0,"compound header commit");at+=n;}Need(fsync(fd.n)==0,"compound fsync");auto checked=CheckFile(fd.n);Need(checked.first==count.bytes&&checked.second==hash,"compound readback digest");Need(close(fd.Release())==0,"compound close");Need(!cancel(),"companion publication cancelled");Need(renameat(directory,temp.c_str(),directory,name.c_str())==0,"compound atomic publication");temp.clear();return true;
  }catch(const std::exception&e){error=e.what();if(owns&&!temp.empty())unlinkat(directory,temp.c_str(),0);return false;}}
-std::optional<Companion>Store::Read(std::string_view key,const SourceRequirement&s,std::string&error)const noexcept{try{error.clear();SourceValid(s);Need(directory>=0&&Hex(key),"compound lookup identity");auto lock=Lock(directory);Fd fd(openat(directory,(std::string(key)+".befetchc").c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));Need(fd.n>=0,"compound open");auto before=FileShape(fd.n);auto[length,hash]=CheckFile(fd.n);Need(lseek(fd.n,HeaderBytes,SEEK_SET)==HeaderBytes,"compound payload seek");FileInput r(fd.n,length);auto c=ReadPayload(r,s);Stable(before,FileShape(fd.n));Need(Key(c)==key,"compound locator key mismatch");return std::optional<Companion>(std::move(c));}catch(const std::exception&e){error=e.what();return{};}}
+std::optional<Companion>Store::Read(std::string_view key,const SourceRequirement&s,std::string&error)const noexcept{try{error.clear();SourceValid(s);Need(directory>=0&&Hex(key),"compound lookup identity");auto lock=Lock(directory);Fd fd(openat(directory,(std::string(key)+".befetchc").c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));Need(fd.n>=0,"compound open");auto before=FileShape(fd.n);auto[length,hash]=ReadFileHeader(fd.n,before.st_size);FileInput r(fd.n,length,hash);auto c=ReadPayload(r,s);Stable(before,FileShape(fd.n));Need(Key(c)==key,"compound locator key mismatch");return std::optional<Companion>(std::move(c));}catch(const std::exception&e){error=e.what();return{};}}
 }

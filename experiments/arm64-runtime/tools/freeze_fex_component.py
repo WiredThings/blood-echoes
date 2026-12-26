@@ -7,6 +7,7 @@ from pathlib import Path
 import json,plistlib
 from bbcpu_launch import private,owned,need,sha
 from native_package_assets import Relocator
+from fex_component import capabilities
 
 def freeze(stage,*,game,scanner,search_dirs):
     stage=private(stage);native=json.loads(owned(stage/'NATIVE-METAL.json').read_bytes())
@@ -24,6 +25,7 @@ def freeze(stage,*,game,scanner,search_dirs):
     dependencies={str(path.relative_to(stage)):sha(path)for path in resolver.machos if str(path.relative_to(stage))not in roles}
     row=lambda name:dict(path=name,sha256=sha(stage/name))
     doc=dict(schema=1,development_only=True,backend='fex',cpu=row(cpu_names[0]),cpu_aliases=[row(cpu_names[1])],scanner=row('bin/fex-disk-tools/bbcpu-scan'),runtime_dependencies=dependencies,
+             **capabilities(stage/cpu_names[0]),
              automatic_default=True,producer='same-original-game-host-after-original-runtime-hooks',runtime_loading='demand-copy-into-normal-invalidatable-FEX-JIT-buffer',generated_game_assets_included=False)
     for name in roles:native['frozen_runtime'][name]=sha(stage/name)
     native['frozen_runtime'].update(dependencies)

@@ -69,6 +69,7 @@ class Inputs(unittest.TestCase):
         b=tool.candidates([other,self.unit],[self.target,self.source])
         self.assertEqual(a,b); self.assertEqual(len(a),1)
         self.assertEqual(a[0]['stage']['serialized_spec_sha256'],'0'*64)
+        self.assertEqual(len(a[0]['pipeline_contexts']),1)
 
 
 def binary(marker,tail=(0x00010000,)):

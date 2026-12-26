@@ -49,7 +49,7 @@ class Closure:
  def finish(self):
   # The caller enumerated the exact manifest closure, including every script.
   # A successful hint is published only after that complete pass and recheck.
-  if self.hashes.journal_valid:self.hashes.verify()
+  if self.hashes.journal_valid:self.hashes.publish(refresh_code=True)
   else:self.hashes.publish()
   # Share the admitted digests with actual role checks in this interpreter.
   # Their current metadata/ownership checks remain in code_bytes().
@@ -101,7 +101,18 @@ def native_gpu_identity(target,backend,profile,*,resolver=None):
   if set(doc)!={'body','sha256'}or digest(body)!=doc['sha256']or set(body)!={'binding','result','journal'}or body['binding']!=binding:raise ValueError('native verification registration identity')
   if not journal.unchanged(body['journal'],[profile.bundle.app],code_roots=True):raise ValueError('native code history changed')
   validate(body['result'])
-  if not journal.unchanged(body['journal'],[profile.bundle.app],code_roots=True):raise ValueError('native code changed during reuse')
+  renewal={}
+  if not journal.unchanged(body['journal'],[profile.bundle.app],code_roots=True,renewal=renewal):raise ValueError('native code changed during reuse')
+  if renewal:
+   # Preserve the complete target, policy, tool pins, load edges and
+   # signatures. Only the already closed history window moves forward.
+   refreshed=dict(body,journal=renewal)
+   value=dict(body=refreshed,sha256=digest(refreshed))
+   try:
+    if (len(json.dumps(value,sort_keys=True,separators=(',',':')).encode())+1<=65536
+        and stat_stamp(path.lstat())==stat_stamp(saved_shape)):
+     write_json(path,value)
+   except (OSError,ValueError):pass
   return body['result']
  except(OSError,ValueError,KeyError,TypeError):pass
  token=journal.query([profile.bundle.app],code_roots=True)

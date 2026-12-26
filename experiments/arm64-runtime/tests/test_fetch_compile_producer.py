@@ -48,9 +48,9 @@ class RealProducer(unittest.TestCase):
  def test_native_original_read_to_background_atomic_writer(self):
   with tempfile.TemporaryDirectory(prefix='fetch-producer-native-',dir='/private/tmp')as name:
    root=Path(name).resolve();binary=root/'test';qa=root/'qa';qa.mkdir(mode=0o700)
-   sources=['tests/test_fetch_compile_producer.cpp','src/fetch_compile_observer.cpp','src/fetch_compile_producer.cpp','src/fetch_compile_canonical.cpp','src/fetch_companion_store.cpp','src/fetch_register_store.cpp']
+   sources=['tests/test_fetch_compile_producer.cpp','src/fetch_compile_observer.cpp','src/fetch_compile_producer.cpp','src/fetch_compile_canonical.cpp','src/fetch_companion_store.cpp','src/fetch_register_store.cpp','src/bundled_runtime_admission.mm']
    includes=[ROOT/'src',ROOT/'vendor/metal_api/shim',ROOT/'vendor/metal_api/shadps4',ROOT/'vendor/metal_api/third_party/half/include',Path('/opt/homebrew/include')]
-   command=['/usr/bin/clang++','-std=gnu++23','-O1','-DBB_DEV_FETCH_CAPTURE=1','-DBB_FETCH_CAPTURE_TESTING=1','-Wno-deprecated-declarations',*[f'-I{x}'for x in includes],*[str(ROOT/x)for x in sources],'-o',str(binary)]
+   command=['/usr/bin/clang++','-std=gnu++23','-O1','-DBB_DEV_FETCH_CAPTURE=1','-DBB_FETCH_CAPTURE_TESTING=1','-fobjc-arc','-Wno-deprecated-declarations',*[f'-I{x}'for x in includes],*[str(ROOT/x)for x in sources],'-framework','Foundation','-o',str(binary)]
    compiled=subprocess.run(command,text=True,capture_output=True,timeout=90);self.assertEqual(compiled.returncode,0,compiled.stderr[-10000:])
    args=fixture(root,binary);data,_=producer.receipt(**args);producer.publish(qa,data)
    run=subprocess.run([str(binary),str(qa),str(args['game_root'])],text=True,capture_output=True,timeout=15);self.assertEqual(run.returncode,0,run.stdout+run.stderr)

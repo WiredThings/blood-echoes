@@ -104,6 +104,12 @@ def cli(*,project=None,execution_root=None):
   stage=Path(self.build()['stage']);r,output=self.invoke(stage);self.assertEqual(r.returncode,0,r.stderr)
   seen=json.loads(output.read_text());self.assertEqual(seen['project'],str(self.project));self.assertEqual(seen['execution_root'],str(stage));self.assertEqual(seen['tool_dir'],str(stage/'native-runtime-tools'))
   self.assertFalse(list((stage/'native-runtime-tools').glob('__pycache__')))
+ def test_missing_container_helper_is_rejected_by_actual_bootstrap(self):
+  stage=Path(self.build()['stage']);(stage/'native-runtime-tools/fex_container.py').unlink()
+  result,output=self.invoke(stage);self.assertNotEqual(result.returncode,0);self.assertIn('fex_container.py',result.stderr);self.assertFalse(output.exists())
+ def test_omitting_helper_from_manifest_cannot_silently_downgrade_closure(self):
+  stage=Path(self.build()['stage']);path=stage/'ARM64-LOCAL-PREPARATION.json';manifest=json.loads(path.read_text());manifest['runtime_tools'].pop('fex_container.py');path.write_text(json.dumps(manifest))
+  result,output=self.invoke(stage);self.assertNotEqual(result.returncode,0);self.assertIn('incomplete runtime tool closure',result.stderr);self.assertFalse(output.exists())
  def test_relocated_code_keeps_private_data_root(self):
   stage=Path(self.build()['stage']);moved=self.temp/'Extracted QA app/Contents/Resources/bbport';moved.parent.mkdir(parents=True);shutil.copytree(stage,moved)
   r,output=self.invoke(moved);self.assertEqual(r.returncode,0,r.stderr)

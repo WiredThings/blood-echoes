@@ -4,7 +4,7 @@
 #pragma once
 #include "fex_verified_shard.h"
 namespace BbFexDisk {
-inline std::string CatalogFilename(const Digest& hash){return "units-"+Filename(hash)+".bin";}
+inline std::string CatalogFilename(const Digest& hash){return ShardFilename(hash,true);}
 inline std::vector<std::byte> EncodeCatalog(const VerifiedShard& proof,const Shard& shard,const Digest& key,uint64_t image,std::span<const uint8_t,20> fex){
  Require(proof.units.size()==proof.unit_hashes.size(),"FEX catalog unit hashes");
  std::vector<std::byte> out;

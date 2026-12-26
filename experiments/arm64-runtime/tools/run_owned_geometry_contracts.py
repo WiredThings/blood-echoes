@@ -5,20 +5,53 @@ from game_module_inputs import need,source_code
 from game_pso_owned_audit import checked_bytes
 from complete_pipeline_inputs import directory,file_sha
 from run_game_module_contracts import run_child,validate_call
+from game_module_admission import same_selected_source
 
-def canonical_geometry_packet(path,catalog):
- path=Path(path);directory(path.parent);raw,_=checked_bytes(path,limit=256*1024);p=json.loads(raw);need(p['kind']=='owned-gcn-geometry-module-input','independent geometry packet kind')
- need((p['hardware_stage'],p['logical_stage'])==('geometry','geometry'),'exact GS stage pair');need(p['gs_copy']['hardware_stage']=='vertex','static native copy stage')
- sources=[]
- for key,owner in [('code',p),('code',p['gs_copy'])]:
-  proof=owner['source_provenance'];identity=dict(program_hash=owner['program_hash'],hardware_stage=owner['hardware_stage'],code_sha256=proof['code_sha256']);evidence=dict(package=proof['container_path'],entry=proof['entry_name'],entry_sha256=proof['entry_sha256'],code_offset=proof['code_offset']);code,verified=source_code(catalog['game_root'],catalog,identity,evidence);need(verified==proof,'independently re-read geometry source');r=owner[key];data,_=checked_bytes(Path(r['path']),expected=r['sha256']);need(data==code and len(data)==r['bytes'],'owned main/copy equals original source');sources.append(proof)
- need(all(sources[0][k]==sources[1][k]for k in('container_path','container_sha256','entry_name','entry_sha256')),'same original entry main/copy source')
- total=0
- for r in [p[k]for k in('code','profile','spec','flat','walker','expected_spirv')]+[p['gs_copy']['code']]:
-  if r is None:need(p['walker_bytes']==0,'null walker only when empty');continue
-  file=Path(r['path']);need(file.parent==path.parent and file.name==r['name'],'one owned GS input root');data,_=checked_bytes(file,expected=r['sha256']);need(len(data)==r['bytes'],'owned GS reference extent');total+=len(data)
- need(total<=2*1024*1024,'combined GS owned budget');spec=Path(p['spec']['path']).read_bytes();rebind=p['spec_rebinding'];at=rebind['runtime_span_offset'];need(rebind['bytes']==16 and spec[at:at+16]==bytes(16),'entire retired span zeroed');need(p['gs_copy']['words']==p['gs_copy']['code']['bytes']//4==rebind['original_copy_words'],'exact owned copy words');need(p['gs_copy']['program_hash']==rebind['original_copy_hash'],'exact original copy hash')
+def canonical_geometry_packet(path,catalog,*,source_products=None,allow_compatible_container=False):
+ path=Path(path);directory(path.parent);raw,_=checked_bytes(path,limit=256*1024);p=json.loads(raw)
+ _read_geometry_inputs(path, p, catalog, source_products=source_products,
+                       allow_compatible_container=allow_compatible_container)
  return p
+
+
+def _read_geometry_inputs(path, p, catalog, *, source_products=None,
+                          allow_compatible_container=False, read=checked_bytes):
+ need(p['kind']=='owned-gcn-geometry-module-input','independent geometry packet kind')
+ need((p['hardware_stage'],p['logical_stage'])==('geometry','geometry'),'exact GS stage pair');need(p['gs_copy']['hardware_stage']=='vertex','static native copy stage')
+ sources = []
+ for owner in (p, p['gs_copy']):
+  proof = owner['source_provenance']
+  identity = dict(program_hash=owner['program_hash'], hardware_stage=owner['hardware_stage'], code_sha256=proof['code_sha256'])
+  evidence = dict(package=proof['container_path'], entry=proof['entry_name'], entry_sha256=proof['entry_sha256'], code_offset=proof['code_offset'])
+  code, verified = source_code(catalog['game_root'], catalog, identity, evidence,
+                               **({'source_products':source_products} if source_products is not None else {}))
+  need(verified == proof or (allow_compatible_container is True and same_selected_source(proof, verified)),
+       'independently re-read geometry source')
+  sources.append((proof, code))
+ need(all(sources[0][0][k] == sources[1][0][k] for k in ('container_path','container_sha256','entry_name','entry_sha256')),
+      'same original entry main/copy source')
+ refs = {key: p[key] for key in ('code','profile','spec','flat','walker','expected_spirv')}
+ refs['copy_code'] = p['gs_copy']['code']
+ held = {}
+ total = 0
+ for key, ref in refs.items():
+  if ref is None:
+   need(key == 'walker' and p['walker_bytes'] == 0, 'null walker only when empty')
+   continue
+  file = Path(ref['path'])
+  need(file.parent == path.parent and file.name == ref['name'], 'one owned GS input root')
+  data, _ = read(file, expected=ref['sha256'])
+  need(len(data) == ref['bytes'], 'owned GS reference extent')
+  held[key] = data
+  total += len(data)
+ need(held['code'] == sources[0][1] and held['copy_code'] == sources[1][1], 'owned main/copy equals original source')
+ need(total <= 2*1024*1024, 'combined GS owned budget')
+ rebind = p['spec_rebinding']
+ at = rebind['runtime_span_offset']
+ need(rebind['bytes'] == 16 and held['spec'][at:at+16] == bytes(16), 'entire retired span zeroed')
+ need(p['gs_copy']['words'] == p['gs_copy']['code']['bytes']//4 == rebind['original_copy_words'], 'exact owned copy words')
+ need(p['gs_copy']['program_hash'] == rebind['original_copy_hash'], 'exact original copy hash')
+ return held
 
 def require_geometry_result(result,packet):
  need(result.get('owned_geometry_copy_rebound')is True,'native owned geometry rebinding proof')

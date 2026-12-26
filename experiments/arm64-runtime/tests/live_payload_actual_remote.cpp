@@ -44,6 +44,16 @@ static int Child(Shared& s) {
   }));
   origin={r.owner,r.mapping};return true;
  }));
+ // Back-to-back handoffs reuse the same shared stage. Exercise both
+ // wake-before-wait and normal blocking without relying on a timing limit.
+ for(unsigned i=0;i<512;++i){
+  unsigned visits=0;
+  assert(WithLivePayload(s.protocol,origin,Address,Bytes,gone,[&](const auto& r){
+   ++visits;
+   return r.owner==origin.owner&&BbPayload::SameMapping(r.mapping,origin.mapping);
+  }));
+  assert(visits==1&&s.protocol.stage.load()==LiveIdle);
+ }
  bool called=false;
  // Default read traps remain off, even though ordinary live identity is usable.
  assert(!WithProtectedLivePayload(s.protocol,origin,Address,Bytes,gone,[&](auto&){called=true;return true;}));

@@ -6,6 +6,7 @@
 #include "common/path_util.h"
 #include "common/serdes.h"
 #include "video_core/renderer_metal/mtl_function_identity.h"
+#include "video_core/pipeline_cache_shader_metadata.h"
 #include <atomic>
 #include <array>
 #include <cerrno>
@@ -19,11 +20,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace VideoCore {
-bool LoadShaderMeta(Serialization::Archive&,Shader::Info&,
-                   std::optional<Shader::Gcn::FetchShaderData>&,
-                   Shader::StageSpecialization&,size_t&);
-}
 namespace BbStaticVariant {
 namespace {
 namespace fs=std::filesystem;

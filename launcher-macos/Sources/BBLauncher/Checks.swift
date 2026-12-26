@@ -6,7 +6,24 @@ import Foundation
 struct Check: Equatable {
     enum Level { case ok, warning, error }
     var level: Level
-    var message: String
+    private var literal: String
+    private var messageKey: String?
+    private var arguments: [String]
+    init(level: Level, message: String) {
+        self.level = level; literal = message; messageKey = nil; arguments = []
+    }
+    init(level: Level, key: String, arguments: [String] = []) {
+        self.level = level; literal = ""; messageKey = key; self.arguments = arguments
+    }
+    func localizedMessage(language: String? = nil) -> String {
+        guard let messageKey else { return literal }
+        return String(format: L10n.key(messageKey, language: language),
+            locale: Locale(identifier: language ?? L10n.language), arguments: arguments.map { $0 as CVarArg })
+    }
+    var message: String {
+        get { localizedMessage() }
+        set { literal = newValue; messageKey = nil; arguments = [] }
+    }
     /// Play stays available with warnings (the check may be stricter than the port).
     var allowsPlay: Bool { level != .error }
 }
@@ -71,28 +88,28 @@ func readSFO(_ url: URL) -> [String: String]? {
 /// The Linux launcher only requires eboot.bin; the title and version are reported as warnings.
 func checkGameFolder(_ path: String) -> Check {
     if path.isEmpty {
-        return Check(level: .error, message: L10n.key("Not chosen: pick the folder with eboot.bin"))
+        return Check(level: .error, key: "Not chosen: pick the folder with eboot.bin")
     }
     let folder = URL(fileURLWithPath: path, isDirectory: true)
     if !isDirectory(folder) {
-        return Check(level: .error, message: L10n.key("The folder does not exist"))
+        return Check(level: .error, key: "The folder does not exist")
     }
     if !isFile(folder.appendingPathComponent("eboot.bin")) {
-        return Check(level: .error, message: L10n.key("No eboot.bin in the folder"))
+        return Check(level: .error, key: "No eboot.bin in the folder")
     }
     guard let sfo = readSFO(folder.appendingPathComponent("sce_sys/param.sfo")) else {
-        return Check(level: .warning, message: L10n.key("eboot.bin found; sce_sys/param.sfo is missing or unreadable"))
+        return Check(level: .warning, key: "eboot.bin found; sce_sys/param.sfo is missing or unreadable")
     }
     let title = sfo["TITLE_ID"] ?? "?"
     let version = sfo["APP_VER"] ?? "?"
     if !bloodborneTitleIDs.contains(title) {
-        return Check(level: .warning, message: L10n.format("eboot.bin found, but the title is %@, not Bloodborne", String(describing: title)))
+        return Check(level: .warning, key: "eboot.bin found, but the title is %@, not Bloodborne", arguments: [title])
     }
     if version != "01.09" {
         return Check(level: .warning,
-                     message: L10n.format("%@ version %@ found; the port expects 01.09 (the game merged with update 1.09)", String(describing: title), String(describing: version)))
+                     key: "%@ version %@ found; the port expects 01.09 (the game merged with update 1.09)", arguments: [title, version])
     }
-    return Check(level: .ok, message: L10n.format("Bloodborne %@, version %@", String(describing: title), String(describing: version)))
+    return Check(level: .ok, key: "Bloodborne %@, version %@", arguments: [title, version])
 }
 
 // MARK: - Repository
@@ -117,83 +134,83 @@ func findRepository(above start: URL) -> URL? {
 func checkRepository(_ url: URL?) -> Check {
     guard let url else {
         return Check(level: .error,
-                     message: L10n.key("bbport repository not found: rebuild with tools/macos/build_launcher.sh or set it in Settings"))
+                     key: "bbport repository not found: rebuild with tools/macos/build_launcher.sh or set it in Settings")
     }
     if !isRepository(url) {
-        return Check(level: .error, message: L10n.format("%@ has no tools/macos/run.sh: set the repository in Settings", String(describing: url.path)))
+        return Check(level: .error, key: "%@ has no tools/macos/run.sh: set the repository in Settings", arguments: [url.path])
     }
     if !FileManager.default.isExecutableFile(atPath: url.appendingPathComponent("out/bb-probe").path) {
-        return Check(level: .error, message: L10n.key("The port is not built yet: run bash tools/macos/build.sh in Terminal"))
+        return Check(level: .error, key: "The port is not built yet: run bash tools/macos/build.sh in Terminal")
     }
     if !isFile(url.appendingPathComponent("deps-x86_64/env.sh")) {
-        return Check(level: .warning, message: L10n.key("deps-x86_64/env.sh is missing: run bash tools/macos/setup_deps.sh"))
+        return Check(level: .warning, key: "deps-x86_64/env.sh is missing: run bash tools/macos/setup_deps.sh")
     }
     return Check(level: .ok, message: url.path)
 }
 
 /// The launcher must never silently fall back to the old in-process renderer.
-func checkOptimizedEngine(_ repo: URL?, packaged: Bool, renderer: String = "vulkan", rosettaAvailable: Bool? = nil, cpuBackend: CPUBackend = .fex) -> Check {
+func checkOptimizedEngine(_ repo: URL?, packaged: Bool, renderer: String = "vulkan", rosettaAvailable: Bool? = nil, cpuBackend: CPUBackend = .fex, capabilities: LauncherRuntime? = nil) -> Check {
     guard let repo, isRepository(repo), isFile(repo.appendingPathComponent("tools/macos/run_optimized.sh")) else {
-        return Check(level: .error, message: L10n.key("Choose the optimized source checkout in Settings."))
+        return Check(level: .error, key: "Choose the optimized source checkout in Settings.")
     }
     let native = packaged || isFile(repo.appendingPathComponent("src/runtime_quicksave_bindings.h"))
             ? repo : repo.appendingPathComponent("out/native-05-checkout").resolvingSymlinksInPath()
     let bin = native.appendingPathComponent(packaged ? "bin" : "out")
-    let runtime = LauncherRuntime.load(from: repo)
+    let runtime = capabilities ?? LauncherRuntime.load(from: repo)
     if cpuBackend == .bbcpu && (!packaged || !runtime.cpuBackends.contains(.bbcpu)) {
-        return Check(level: .error, message: L10n.key("The selected CPU backend is not included in this build."))
+        return Check(level: .error, key: "The selected CPU backend is not included in this build.")
     }
     if !runtime.supports(renderer: renderer) {
-        return Check(level: .error, message: L10n.key("This ARM64 runtime currently supports Metal only."))
+        return Check(level: .error, key: "This ARM64 runtime currently supports Metal only.")
     }
     for path in renderer == "metal" ? ["bb-probe-metal"] : ["bb-probe", "gpu-arm64/bb-gpu"] {
         if !FileManager.default.isExecutableFile(atPath: bin.appendingPathComponent(path).path) {
-            return Check(level: .error, message: L10n.key("The optimized native build is missing. See Settings for the source checkout."))
+            return Check(level: .error, key: "The optimized native build is missing. See Settings for the source checkout.")
         }
     }
     for path in renderer == "metal" ? ["gpu-metal/libbbgpu.dylib"] : ["gpu/libbbgpu.dylib", "gpu-arm64/libbbgpu.dylib"] {
         if !isFile(bin.appendingPathComponent(path)) {
-            return Check(level: .error, message: L10n.key("The optimized renderer libraries are missing."))
+            return Check(level: .error, key: "The optimized renderer libraries are missing.")
         }
     }
     for path in renderer == "metal" ? [] : ["lib/libvulkan.1.dylib", "lib/kosmickrisp/kosmickrisp_mesa_icd.json"] {
         if !isFile(native.appendingPathComponent("deps-arm64").appendingPathComponent(path)) {
-            return Check(level: .error, message: L10n.key("The native graphics driver is missing."))
+            return Check(level: .error, key: "The native graphics driver is missing.")
         }
     }
     if packaged {
         if !FileManager.default.isExecutableFile(atPath: repo.appendingPathComponent("python/bin/python3").path) {
-            return Check(level: .error, message: L10n.key("The app is incomplete: its bundled runtime is missing."))
+            return Check(level: .error, key: "The app is incomplete: its bundled runtime is missing.")
         }
         if runtime.isNativeArm64 {
             if cpuBackend == .bbcpu && !hasBbcpuExecutionRole(repo) {
-                return Check(level: .error, message: L10n.key("The selected CPU backend is not included in this build."))
+                return Check(level: .error, key: "The selected CPU backend is not included in this build.")
             }
             // Metadata alone cannot remove an architecture prerequisite. Confirm
             // the declared native entry/host and mandatory independent renderer.
             for (path, kind) in [("bb-probe-metal", UInt32(2)), ("gpu-metal/libbbgpu.dylib", 6),
                                  ("gpu-metal-arm64/bb-gpu", 2), ("gpu-metal-arm64/libbbgpu.dylib", 6)] {
                 if !isThinARM64MachO(bin.appendingPathComponent(path), kind: kind) {
-                    return Check(level: .error, message: L10n.key("The ARM64 runtime is incomplete or has the wrong architecture."))
+                    return Check(level: .error, key: "The ARM64 runtime is incomplete or has the wrong architecture.")
                 }
             }
             if runtime.automaticMetalPreparation {
                 for path in ["game-pso-preparer", "game-module-preparer"] {
                     if !isThinARM64MachO(bin.appendingPathComponent(path), kind: 2) {
-                        return Check(level: .error, message: L10n.key("The ARM64 runtime is incomplete or has the wrong architecture."))
+                        return Check(level: .error, key: "The ARM64 runtime is incomplete or has the wrong architecture.")
                     }
                 }
                 if !isFile(repo.appendingPathComponent("GAME-PSO-COMPONENT.json")) {
-                    return Check(level: .error, message: L10n.key("The ARM64 runtime is incomplete or has the wrong architecture."))
+                    return Check(level: .error, key: "The ARM64 runtime is incomplete or has the wrong architecture.")
                 }
             }
         } else if !(rosettaAvailable ?? FileManager.default.fileExists(atPath: rosettaPath)) {
-            return Check(level: .error, message: L10n.key("Install Rosetta 2 to run the game. See Help → User Guide."))
+            return Check(level: .error, key: "Install Rosetta 2 to run the game. See Help → User Guide.")
         }
     } else if findPython() == nil {
-        return Check(level: .error, message: L10n.key("Python 3 is required to prepare the game."))
+        return Check(level: .error, key: "Python 3 is required to prepare the game.")
     }
-    return Check(level: .ok, message: L10n.key("Optimized native renderer ready"))
+    return Check(level: .ok, key: "Optimized native renderer ready")
 }
 
 /// Cheap UI preflight only; the existing signed runtime/component admission still
@@ -203,8 +220,10 @@ private func hasBbcpuExecutionRole(_ root: URL) -> Bool {
     // role/dependency/source closure before preparation or exec.
     guard let data = try? Data(contentsOf: root.appendingPathComponent("BBCPU-COMPONENT.json")),
           let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          doc["schema"] as? Int == 1, doc["backend"] as? String == "bbcpu",
-          doc["development_only"] as? Bool == true,
+          let schema = doc["schema"] as? Int, [1, 2].contains(schema),
+          doc["backend"] as? String == "bbcpu",
+          let development = doc["development_only"] as? Bool,
+          development || ((try? Data(contentsOf: root.appendingPathComponent("NATIVE-METAL.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["production"] as? Bool == true && schema == 2),
           let cpu = doc["cpu"] as? [String: String], let path = cpu["path"],
           !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else { return false }
     let base = root.resolvingSymlinksInPath().standardizedFileURL
@@ -243,20 +262,20 @@ func findPython() -> String? {
 /// The game engine inside the release app (tools/macos/package.sh) and what it needs from macOS.
 func checkEngine(_ url: URL?, version: String) -> Check {
     guard let url, FileManager.default.isExecutableFile(atPath: url.appendingPathComponent("bin/bb-probe").path) else {
-        return Check(level: .error, message: L10n.key("The app is incomplete: download it again"))
+        return Check(level: .error, key: "The app is incomplete: download it again")
     }
     // Opened straight from Downloads, macOS runs a read-only copy of the app from a random place.
     if Bundle.main.bundlePath.contains("/AppTranslocation/") {
         return Check(level: .error,
-                     message: L10n.key("Move Blood Echoes into the Applications folder (drag it there in Finder), then open it again"))
+                     key: "Move Blood Echoes into the Applications folder (drag it there in Finder), then open it again")
     }
     if !FileManager.default.fileExists(atPath: rosettaPath) {
         return Check(level: .warning,
-                     message: L10n.key("Rosetta 2 seems to be missing. In Terminal: softwareupdate --install-rosetta --agree-to-license"))
+                     key: "Rosetta 2 seems to be missing. In Terminal: softwareupdate --install-rosetta --agree-to-license")
     }
     if findPython() == nil {
         return Check(level: .warning,
-                     message: L10n.key("Python 3 seems to be missing. In Terminal: xcode-select --install"))
+                     key: "Python 3 seems to be missing. In Terminal: xcode-select --install")
     }
     return Check(level: .ok, message: version.isEmpty ? L10n.key("Built-in engine") : L10n.format("Built-in engine, version %@", String(describing: version)))
 }

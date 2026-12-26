@@ -89,6 +89,20 @@ class Finalize(unittest.TestCase):
   with profile.packaging_capabilities(self.stage,scratch_parent=self.root)as caps,patch('warm_archive_manifest.resolve_gpu_identity_full',side_effect=AssertionError('not an admitted role')):
    for target in(self.normal/'worker',self.stage/'unlisted',self.stage/'bin/../bin/game-pso-preparer'):
     with self.subTest(target=target),self.assertRaisesRegex(ValueError,'outside admitted|not a frozen'):caps.native_identity(target)
+ def test_container_declaration_requires_actual_export_and_reuses_capture_query(self):
+  self.m['metal_library_container_schema']=1;self.source.write_text(json.dumps(self.m))
+  candidate=self.prepare();self.assertEqual(candidate['component']['metal_library_container_schema'],1);self.formal_closure()
+  with profile.packaging_capabilities(self.stage,scratch_parent=self.root)as caps:
+   component.finalize_inputs(self.stage,candidate,admission_root=self.normal,runtime_profile=caps,production=True,capability_runner=self.query)
+   with patch('warm_archive_manifest.resolve_gpu_identity_full',side_effect=self.native_result),patch('subprocess.check_output',return_value='_bb_fetch_companion_configure_v1\n')as exports:
+    with self.assertRaisesRegex(ValueError,'container capability is not compiled'):component.load(self.stage,runtime_profile=caps)
+    self.assertEqual(exports.call_count,1)
+   with patch('warm_archive_manifest.resolve_gpu_identity_full',side_effect=self.native_result),patch('subprocess.check_output',return_value='_bb_fetch_companion_configure_v1\n_bb_metal_library_container_schema_v1\n')as exports:
+    loaded=component.load(self.stage,runtime_profile=caps);self.assertEqual(loaded['metal_library_container_schema'],1)
+    self.assertEqual(exports.call_count,1)
+ def test_unknown_container_schema_is_refused_before_copy(self):
+  self.m['metal_library_container_schema']=2;self.source.write_text(json.dumps(self.m))
+  with self.assertRaisesRegex(ValueError,'unknown Metal library container'):self.prepare()
  def test_packaging_native_requires_exact_actual_role_library_and_strict_admission(self):
   self.prepare();self.formal_closure();target=self.stage/'bin/game-pso-preparer'
   with profile.packaging_capabilities(self.stage,scratch_parent=self.root)as caps:

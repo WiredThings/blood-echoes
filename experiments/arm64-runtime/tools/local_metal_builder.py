@@ -6,69 +6,21 @@ runner/fingerprint injection exists solely for authored tests; no compiler/flag 
 accepted from CLI or request JSON. Nothing uploads source, libraries, receipts or caches.
 """
 from pathlib import Path
-import argparse,contextlib,fcntl,hashlib,json,os,re,signal,sqlite3,stat,subprocess,sys,tempfile,time
+import argparse,contextlib,fcntl,json,os,re,sqlite3,stat,sys,tempfile,time
+
+from metal_library_protocol import (
+    AIR_MAX, INVARIANT_RECIPE, INVARIANT_REQUEST_FIELDS, JSON_MAX,
+    LIBRARY_MAX, LIBRARY_RECIPE, LIBRARY_REQUEST_FIELDS, RECIPE, REQUEST_FIELDS,
+    SOURCE_MAX, BudgetExpired, FixedRunner, HEX, NativeToolchain, Refused, Stopped,
+    _pairs, _session_stat, canonical, derive_key, digest, expected_receipt,
+    load_request, macos_xcrun, read_json, regular_bytes, stable_build_manifest, stable_metal_version,
+    tool_fingerprint,
+)
 
 PROJECT=Path(__file__).resolve().parents[1]
-RECIPE='bb-metal-local-aot-v1'
-INVARIANT_RECIPE='bb-metal-local-aot-invariant-v1'
-LIBRARY_RECIPE='bb-metal-local-library-v2'
-HEX=re.compile(r'^[0-9a-f]{64}$')
-SOURCE_MAX=1024*1024
-LIBRARY_MAX=32*1024*1024
-AIR_MAX=64*1024*1024
-JSON_MAX=16*1024
 REQUEST_MAX=4096
-LOG_MAX=1024*1024
-STAGE_TIMEOUT=60.0
 TOTAL_TIMEOUT=1800.0
-REQUEST_FIELDS={'schema','key','cohort','source_sha256','entry','language','math_mode','math_fp32','recipe'}
-LIBRARY_REQUEST_FIELDS=REQUEST_FIELDS-{'entry'}
-INVARIANT_REQUEST_FIELDS=REQUEST_FIELDS|{'preserve_invariance'}
 
-class Refused(RuntimeError):pass
-class Stopped(Refused):pass
-class BudgetExpired(Stopped):pass
-
-def macos_xcrun(*args):return ['/usr/bin/xcrun','--sdk','macosx',*args]
-
-def digest(data):return hashlib.sha256(data).hexdigest()
-def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode('utf-8')
-def derive_key(request):
-    fields=[request[k]for k in (('recipe','cohort','source_sha256','language','math_mode','math_fp32') if request.get('schema')==2 else ('recipe','cohort','source_sha256','entry','language','math_mode','math_fp32'))]
-    if request.get('schema')==3:fields.append('preserve-invariance=1')
-    encoded=b''.join(str(len(value.encode('utf-8'))).encode()+b':'+value.encode('utf-8')for value in fields)
-    return digest(encoded)
-def _identity(st):return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns
-
-def regular_bytes(path,maximum,*,owned=True,request_pin=None):
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
-    try:
-        before=os.fstat(fd)
-        links=1 if request_pin is None else request_pin[2]
-        if not stat.S_ISREG(before.st_mode)or before.st_nlink!=links or(owned and before.st_uid!=os.getuid()):raise Refused('unowned, linked or nonregular file')
-        if request_pin is not None and(before.st_dev,before.st_ino)!=request_pin[:2]:raise Refused('request inode changed after inventory')
-        if not 0<=before.st_size<=maximum:raise Refused('file exceeds bounded size')
-        chunks=[];remaining=maximum+1
-        while remaining:
-            part=os.read(fd,min(remaining,1024*1024))
-            if not part:break
-            chunks.append(part);remaining-=len(part)
-        data=b''.join(chunks)
-        end=os.fstat(fd)
-        if len(data)>maximum or _identity(before)!=_identity(end)or before.st_nlink!=end.st_nlink:raise Refused('input changed or exceeds bounded size')
-        return data
-    finally:os.close(fd)
-
-def _pairs(pairs):
-    out={}
-    for key,value in pairs:
-        if key in out:raise Refused('duplicate JSON field')
-        out[key]=value
-    return out
-
-def read_json(path,*,request_pin=None):
-    try:return json.loads(regular_bytes(path,JSON_MAX,request_pin=request_pin).decode('utf-8'),object_pairs_hook=_pairs,parse_constant=lambda value:(_ for _ in ()).throw(Refused('nonfinite JSON')))
-    except(UnicodeError,json.JSONDecodeError)as error:raise Refused('invalid UTF-8/JSON')from error
 
 def check_directory(path):
     st=path.lstat()
@@ -141,28 +93,6 @@ def request_keys(folder,*,recovery=None,pins=None):
     if recovery is not None:recovery.update(ignored_temporaries=ignored,deferred_unpaired=deferred,legacy_internal_link_groups=legacy,requests_modified=False)
     return complete
 
-def load_request(folder,key,cohort,*,pins=None):
-    pin=lambda suffix:None if pins is None else pins[key+suffix]
-    request=read_json(folder/(key+'.json'),request_pin=pin('.json'))
-    if type(request)is not dict or type(request.get('schema'))is not int or request['schema']not in(1,2,3):raise Refused('unsupported request schema')
-    fields={1:REQUEST_FIELDS,2:LIBRARY_REQUEST_FIELDS,3:INVARIANT_REQUEST_FIELDS}[request['schema']]
-    if set(request)!=fields:raise Refused('request fields do not match schema')
-    if any(type(request[k])is not str for k in fields-{'schema','preserve_invariance'}):raise Refused('request field type mismatch')
-    if request['schema']==3 and (type(request['preserve_invariance'])is not bool or not request['preserve_invariance']):raise Refused('invariant recipe requires explicit true')
-    if request['key']!=key or request['cohort']!=cohort or not HEX.fullmatch(request['source_sha256']):raise Refused('request key/cohort/source identity mismatch')
-    if request['schema']in(1,3):
-        recipe=INVARIANT_RECIPE if request['schema']==3 else RECIPE
-        if request['recipe']!=recipe or request['language']!='metal3.1' or request['math_mode']not in('safe','relaxed')or request['math_fp32']!='fast':raise Refused('unsupported fixed compile recipe')
-        entry=request['entry']
-        if not entry or len(entry.encode('utf-8'))>256 or '\0'in entry:raise Refused('invalid entry name')
-    else:
-        if request['recipe']!=LIBRARY_RECIPE or request['language']not in {'metal1.0','metal1.1','metal1.2','metal2.0','metal2.1','metal2.2','metal2.3','metal2.4','metal3.0','metal3.1','metal3.2','metal4.0','metal4.1'} or request['math_mode']not in('safe','relaxed','fast')or request['math_fp32']not in('fast','precise'):raise Refused('unsupported complete library recipe')
-    if derive_key(request)!=key:raise Refused('recomputed request key mismatch')
-    source=regular_bytes(folder/(key+'.metal'),SOURCE_MAX,request_pin=pin('.metal'))
-    try:source.decode('utf-8')
-    except UnicodeError as error:raise Refused('source is not UTF-8')from error
-    if b'\0'in source or digest(source)!=request['source_sha256']:raise Refused('source digest/content mismatch')
-    return request,source
 
 def write_new(path,data):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
@@ -180,8 +110,6 @@ def atomic_json(path,value):
         try:os.unlink(name)
         except FileNotFoundError:pass
 
-def expected_receipt(request,build_id,library):
-    return dict(request,build_id=build_id,library_sha256=digest(library),library_bytes=len(library))
 
 def verified_library_bytes(folder,request,build_id):
     library=folder/(request['key']+'.metallib');receipt=folder/(request['key']+'.json')
@@ -200,35 +128,6 @@ def verified_library_bytes(folder,request,build_id):
 def already_succeeded(folder,request,build_id):
     return verified_library_bytes(folder,request,build_id)is not None
 
-_METAL_VERSION=re.compile(r'(Apple metal version [^\n]+\nTarget: [^\n]+\nThread model: [^\n]+\nInstalledDir: )((?:/private)?/var/run/com\.apple\.security\.cryptexd/mnt/com\.apple\.MobileAsset\.MetalToolchain-v([0-9]+(?:\.[0-9]+)+)\.[A-Za-z0-9]{6,64})(/Metal\.xctoolchain/usr/metal/current/bin)')
-
-def stable_metal_version(version,*,selected=None):
-    """Only the evidenced cryptex random mount suffix is location, not code.
-
-    All other version/target/asset-version text stays in compatibility. Unknown
-    formats stay byte-exact. Live selection is still pinned by the registration;
-    historical manifests are compared only AFTER their original digest is checked.
-    """
-    match=_METAL_VERSION.fullmatch(version)
-    if match is None:return version
-    if selected is not None:
-        mount=Path(match[2]).resolve(strict=True)
-        if not Path(selected).resolve(strict=True).is_relative_to(mount/'Metal.xctoolchain'):
-            raise Refused('Metal InstalledDir differs from actual selected toolchain')
-        directory=Path(match[2]+match[4]).resolve(strict=True)
-        if not directory.is_relative_to(mount/'Metal.xctoolchain')or not directory.is_dir():
-            raise Refused('Metal InstalledDir is outside selected toolchain')
-    return match[1]+'<MetalToolchain-v'+match[3]+'>/Metal.xctoolchain/usr/metal/current/bin'
-
-def stable_build_manifest(manifest):
-    # Round-trip, retaining EVERY unknown field. No compiler/SDK/options fields
-    # are dropped; only the single recognized metal version location is changed.
-    result=json.loads(canonical(manifest))
-    if result.get('schema')==2 and isinstance(result.get('tools'),dict):
-        metal=result['tools'].get('metal')
-        if isinstance(metal,dict)and isinstance(metal.get('version'),str):
-            metal['version']=stable_metal_version(metal['version'])
-    return result
 
 def equivalent_builds(artifact_root,build_id,manifest,guard):
     """Bounded one-time discovery in this exact cohort; never walk all caches."""
@@ -385,15 +284,15 @@ def retain_invalid_pair(root,cohort,build_id,key,folder,pins,guard):
 class Safety:
     def __init__(self,observer,require_no_games,policy_factory,clock=time.monotonic):
         self.observer=observer;self.no_games=require_no_games;self.clock=clock
-        self.started=clock();self.policy=None
+        self.started=clock();self.policy_started=self.started;self.policy=None
         if policy_factory is not None:
             baseline=observer.system()
             if baseline['locked']or baseline['pressure']==4:raise Stopped('locked or severe pressure before build')
             self.policy=policy_factory(baseline)
         self.no_games()
     def check(self,*,preflight=False):
-        now=self.clock()-self.started;sample=self.observer.system()if self.policy is not None else None
-        reason=self.policy.observe(now,sample)if self.policy is not None else None
+        stamp=self.clock();now=stamp-self.started;sample=self.observer.system()if self.policy is not None else None
+        reason=self.policy.observe(stamp-self.policy_started,sample)if self.policy is not None else None
         if reason:raise Stopped(reason)
         if now>TOTAL_TIMEOUT:raise BudgetExpired('total build timeout')
         if preflight:
@@ -403,191 +302,14 @@ class Safety:
     def build_scope(self):
         # A builder invocation owns its deadline. Time spent scanning modules
         # or preparing PSOs between invocations must not consume a future build.
-        # Keep the SAME policy object/baseline/history for cumulative QA stops.
+        # Keep the SAME policy object, baseline, history and monotonic clock
+        # for cumulative QA stops; only this invocation deadline restarts.
         previous=self.started;self.started=self.clock()
         try:
             self.check(preflight=True)
             yield
         finally:self.started=previous
 
-class FixedRunner:
-    def __init__(self,private_tmp):self.tmp=private_tmp
-    def run(self,argv,timeout,guard,*,cwd=None,outputs=()):
-        guard.check(preflight=True)
-        # Deliberately do not inherit DEVELOPER_DIR, TOOLCHAINS, DYLD_*, or shell options.
-        env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':str(self.tmp),'TMPDIR':str(self.tmp)+'/'}
-        log=tempfile.TemporaryFile(dir=self.tmp);proc=None;started=time.monotonic()
-        try:
-            proc=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
-                                  cwd=cwd,env=env,shell=False,start_new_session=True)
-            while proc.poll()is None:
-                guard.check()
-                if time.monotonic()-started>timeout:raise Stopped('bounded compiler/tool query timeout')
-                if os.fstat(log.fileno()).st_size>LOG_MAX:raise Stopped('tool output limit exceeded')
-                for path,limit in outputs:
-                    if os.path.lexists(path):
-                        row=Path(path).lstat()
-                        if not stat.S_ISREG(row.st_mode)or row.st_uid!=os.getuid()or row.st_nlink!=1 or not 0<=row.st_size<=limit:raise Stopped('compiler output size/type limit exceeded')
-                # Wait wakes immediately on exit; timeout preserves the existing
-                # at-most-0.1s supervision cadence for a still-running child.
-                try:proc.wait(timeout=.1)
-                except subprocess.TimeoutExpired:pass
-            guard.check()
-            if proc.returncode:
-                # Compiler diagnostics can quote private MSL. Retain only a bounded
-                # private tail below artifacts; summary/stdout contain its path only.
-                size=os.fstat(log.fileno()).st_size;log.seek(max(0,size-2048))
-                tail=log.read(2048)or b'<empty tool output>\n'
-                fd,name=tempfile.mkstemp(prefix='failed-tool-',suffix='.log',dir=self.tmp)
-                try:
-                    with os.fdopen(fd,'wb')as diagnostic:diagnostic.write(tail);diagnostic.flush();os.fsync(diagnostic.fileno())
-                except BaseException:
-                    try:os.unlink(name)
-                    except OSError:pass
-                    raise
-                raise Refused('fixed tool command failed: '+str(proc.returncode)+'; private diagnostic tail: '+name)
-            if os.fstat(log.fileno()).st_size>LOG_MAX:raise Refused('tool output limit exceeded')
-            # A short-lived command can exit between periodic samples. Check its
-            # final outputs too, before any successful return is observable.
-            for path,limit in outputs:
-                if os.path.lexists(path):
-                    row=Path(path).lstat()
-                    if not stat.S_ISREG(row.st_mode)or row.st_uid!=os.getuid()or row.st_nlink!=1 or not 0<=row.st_size<=limit:raise Stopped('compiler output size/type limit exceeded')
-            log.seek(0);return log.read(LOG_MAX+1)
-        finally:
-            if proc is not None and proc.poll()is None:
-                os.killpg(proc.pid,signal.SIGTERM)
-                # The unchanged launcher escalates an unresponsive game after
-                # three seconds. Reap compiler children within that interval.
-                try:proc.wait(timeout=.75)
-                except subprocess.TimeoutExpired:os.killpg(proc.pid,signal.SIGKILL);proc.wait(timeout=.75)
-            log.close()
-
-def _session_stat(st):
-    # atime may change during legitimate reads; every mutation-sensitive field stays.
-    return [st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns]
-
-def tool_fingerprint(path):
-    path=Path(path).resolve(strict=True)
-    before=path.stat()
-    if not stat.S_ISREG(before.st_mode)or before.st_mode&0o022:raise Refused('tool binary must be regular and not group/world writable')
-    with path.open('rb')as stream:sha=hashlib.file_digest(stream,'sha256').hexdigest()
-    if _session_stat(before)!=_session_stat(path.stat()):raise Refused('tool binary changed while hashing')
-    return dict(path=str(path),sha256=sha,stat=list(_identity(before)),session_stat=_session_stat(before))
-
-class NativeToolchain:
-    def __init__(self,runner,*,fingerprint=tool_fingerprint):self.runner=runner;self.fingerprint=fingerprint;self.registration=None
-    def configure_registration(self,root):
-        if isinstance(self.runner,FixedRunner):
-            from tool_environment_registration import Registration
-            self.registration=Registration(root)
-    def registration_work(self):
-        return dict(self.registration.stats)if self.registration is not None else {}
-    def sdk_identity(self,guard):
-        guard.check(preflight=True)
-        raw=self.runner.run(macos_xcrun('--show-sdk-path'),10,guard).decode().strip()
-        if not raw.startswith('/')or '\n'in raw:raise Refused('invalid selected SDK path')
-        selected=Path(raw);sdk=selected.resolve(strict=True)
-        if not sdk.is_dir():raise Refused('selected SDK is not a directory')
-        pins={str(selected):_session_stat(selected.lstat()),str(sdk):_session_stat(sdk.stat())};files={}
-        for name in ('SDKSettings.json','SDKSettings.plist'):
-            p=sdk/name
-            if not p.exists():continue
-            before=p.lstat()
-            if before.st_uid not in(0,os.getuid())or before.st_mode&0o022:raise Refused('untrusted SDK identity file')
-            blob=regular_bytes(p,1024*1024,owned=False)
-            if not blob or _session_stat(before)!=_session_stat(p.lstat()):raise Refused('SDK identity changed during read')
-            files[name]=dict(sha256=digest(blob),bytes=len(blob));pins[str(p)]=_session_stat(before)
-        if not files:raise Refused('missing SDK identity files')
-        return dict(schema=1,metadata=files),dict(selected=str(selected),canonical=str(sdk),pins=pins)
-    def identify(self,guard):
-        if self.registration is not None:
-            reused=self.registration.load(self,guard)
-            if reused is not None:return reused
-        result=self._identify_full(guard)
-        if self.registration is not None:self.registration.save(self,guard)
-        return result
-    def _identify_full(self,guard):
-        tools={};versions={}
-        for name in('metal','metallib'):
-            found=self.runner.run(macos_xcrun('--find',name),10,guard).decode().strip()
-            if not found.startswith('/')or '\n'in found:raise Refused('invalid resolved tool path')
-            tools[name]=self.fingerprint(found)
-            versions[name]=self.runner.run(macos_xcrun(name,'--version'),10,guard).decode('utf-8').strip()
-            if not versions[name]or len(versions[name].encode())>4096:raise Refused('empty or oversized tool version')
-        build=self.runner.run(['/usr/bin/sw_vers','-buildVersion'],10,guard).decode().strip()
-        if not build or len(build.encode())>256:raise Refused('empty or oversized OS build identity')
-        tools['xcrun']=self.fingerprint('/usr/bin/xcrun')
-        versions['xcrun']=self.runner.run(macos_xcrun('--version'),10,guard).decode().strip()
-        if not versions['xcrun']or len(versions['xcrun'].encode())>1024:raise Refused('empty or oversized xcrun version')
-        sdk,self.sdk_selection=self.sdk_identity(guard)
-        # Keep the full observed version with the actual invocation pins for
-        # provenance. Only the random cryptex mount token leaves the product ID.
-        tools['metal']['reported_version']=versions['metal']
-        versions['metal']=stable_metal_version(versions['metal'],selected=tools['metal']['path'])
-        # Paths/stamps only pin this invocation. Real compiler, SDK release
-        # metadata and OS define product compatibility; a timestamp touch does
-        # not create another product. Old schema1 directories remain intact.
-        manifest=dict(schema=2,recipe=RECIPE,tools={name:{'sha256':row['sha256'],'version':versions[name]}for name,row in tools.items()},os_build=build,sdk=sdk)
-        self.pins=tools;self.build_manifest=manifest;self.build_id=digest(canonical(manifest))
-        return self.build_id,manifest
-    def unchanged(self,guard):
-        guard.check(preflight=True)
-        if self.registration is not None and self.registration.current(self,guard):return
-        return self._unchanged_full(guard)
-    def _unchanged_full(self,guard):
-        guard.check(preflight=True)
-        for name in('metal','metallib'):
-            found=self.runner.run(macos_xcrun('--find',name),10,guard).decode().strip()
-            if str(Path(found).resolve(strict=True))!=self.pins[name]['path']:raise Refused('selected toolchain changed during build')
-        for row in self.pins.values():
-            if list(_identity(Path(row['path']).stat()))!=row['stat']:raise Refused('tool binary changed during build')
-        sdk,selection=self.sdk_identity(guard)
-        # sdk_identity rereads and hashes actual version metadata. xattr/time
-        # changes do not alter that compile input; location/inode/security
-        # changes still refuse this invocation. Full stamps remain provenance
-        # in preparation_environment's independent scheduling checks.
-        stable=lambda s:dict(selected=s['selected'],canonical=s['canonical'],pins={p:v[:6]for p,v in s['pins'].items()})
-        if sdk!=self.build_manifest['sdk']or stable(selection)!=stable(self.sdk_selection):raise Refused('selected SDK changed during build')
-    def preparation_environment(self,guard):
-        if self.registration is not None and self.registration.current(self,guard):
-            return self.registration.active['toolchain']['environment']
-        return self._preparation_environment_full(guard)
-    def _preparation_environment_full(self,guard):
-        # Session invalidation only, never a replacement for artifact/toolchain ID.
-        guard.check(preflight=True)
-        raw=self.runner.run(macos_xcrun('--show-sdk-path'),10,guard).decode().strip()
-        if not raw.startswith('/')or '\n'in raw:raise Refused('invalid selected SDK path')
-        selected=Path(raw);sdk=selected.resolve(strict=True)
-        if not sdk.is_dir():raise Refused('selected SDK is not a directory')
-        pins={str(selected):_session_stat(selected.lstat()),str(sdk):_session_stat(sdk.stat())}
-        found=0
-        for name in ('SDKSettings.json','SDKSettings.plist'):
-            p=sdk/name
-            if p.is_file():
-                row=p.lstat()
-                if not stat.S_ISREG(row.st_mode)or not 0<row.st_size<=1024*1024:raise Refused('invalid SDK identity file')
-                pins[str(p)]=_session_stat(row);found+=1
-        if not found:raise Refused('missing SDK identity files')
-        for rawpath in ('/System/Library/CoreServices/SystemVersion.plist','/usr/bin/sw_vers'):
-            p=Path(rawpath);row=p.lstat()
-            if not stat.S_ISREG(row.st_mode):raise Refused('invalid OS identity file')
-            pins[str(p)]=_session_stat(row)
-        os_build=self.runner.run(['/usr/bin/sw_vers','-buildVersion'],10,guard).decode().strip()
-        if not os_build or len(os_build.encode())>256 or os_build!=self.build_manifest['os_build']:raise Refused('OS build changed within preparation')
-        return dict(sdk_selected=str(selected),sdk=str(sdk),os_build=os_build,pins=pins)
-    def compile(self,source,air,library,request,guard):
-        self._unchanged_full(guard)
-        command=macos_xcrun('metal','-std='+request['language'],
-                 '-fmetal-math-mode='+request['math_mode'],'-fmetal-math-fp32-functions='+request['math_fp32'],
-                 '-c',str(source),'-o',str(air))
-        if request['schema']==3:command.insert(7,'-fpreserve-invariance')
-        self.runner.run(command,STAGE_TIMEOUT,guard,cwd=source.parent,outputs=((air,AIR_MAX),))
-        row=air.lstat()
-        if not stat.S_ISREG(row.st_mode)or row.st_uid!=os.getuid()or row.st_nlink!=1 or not 0<row.st_size<=AIR_MAX:raise Refused('invalid/empty AIR output')
-        self.runner.run(macos_xcrun('metallib',str(air),'-o',str(library)),STAGE_TIMEOUT,guard,
-                        cwd=source.parent,outputs=((library,LIBRARY_MAX),))
-        self._unchanged_full(guard)
 
 def real_services(private_tmp,runtime_profile=None):
     import sys
@@ -598,12 +320,51 @@ def real_services(private_tmp,runtime_profile=None):
     observer=NativeObserver()
     return observer,Safety(observer,require_no_games,preparation_memory_policy(runtime_profile)),NativeToolchain(FixedRunner(private_tmp))
 
-def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtime_profile=None,progress=None):
+# A launch adopts only a bounded batch reported by continuous product history.
+MAX_NEW_REQUESTS = 64
+
+
+def _new_request_pins(requests, keys):
+    pins = {}
+    for key in keys:
+        folder = child_directory(requests, key[:2])
+        if folder.stat().st_mode & 0o022:
+            raise Refused('unsafe new request directory')
+        for suffix in ('.json', '.metal'):
+            if os.path.lexists(requests / (key + suffix)):
+                raise Refused('new request has a legacy flat copy')
+            path = folder / (key + suffix)
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o022):
+                raise Refused('new request must be an owned single-link file')
+            pins[path] = _session_stat(info)
+    return pins
+
+
+def _check_batch_pins(pins):
+    if any(_session_stat(path.lstat()) != stamp for path, stamp in pins.items()):
+        raise Refused('new request changed during preparation')
+
+
+def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtime_profile=None,progress=None,
+          new_requests=None,expected_local=None):
     # Do not move path resolution, imports, enumeration, hashes or services above this gate.
     if not enabled:return dict(status='off',build_id=None,built=0,skipped=0)
     summary=dict(status='failed',build_id=None,built=0,skipped=0,requests=0,results=[])
     observer=None;lock_fd=None;summary_path=None;index=None;results_fd=None;results_tmp=None
+    incremental = new_requests is not None
     try:
+        if incremental:
+            if (not isinstance(new_requests, (list, tuple)) or not 0 < len(new_requests) <= MAX_NEW_REQUESTS
+                    or not all(isinstance(key, str) and HEX.fullmatch(key) for key in new_requests)
+                    or len(set(new_requests)) != len(new_requests)
+                    or not isinstance(expected_local, tuple) or len(expected_local) != 2
+                    or not all(isinstance(value, str) and HEX.fullmatch(value) for value in expected_local)):
+                raise Refused('invalid new request batch or selected toolchain')
+            new_requests = tuple(sorted(new_requests))
+        elif expected_local is not None:
+            raise Refused('selected toolchain requires a new request batch')
         if type(cohort)is not str or not HEX.fullmatch(cohort):raise Refused('cohort must be lowercase 64-hex')
         root=checked_root(root,**({'runtime_profile':runtime_profile}if runtime_profile is not None else{}));folder=child_directory(root,cohort);requests=child_directory(folder,'requests')
         artifact_root=child_directory(folder,'artifacts',create=True)
@@ -613,34 +374,51 @@ def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtim
         if not stat.S_ISREG(st.st_mode)or st.st_uid!=os.getuid()or st.st_nlink!=1:raise Refused('invalid builder lock')
         try:fcntl.flock(lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError as error:raise Refused('another builder owns this cohort')from error
-        summary_path=artifact_root/'builder-summary.json'
+        if not incremental:summary_path=artifact_root/'builder-summary.json'
         if(guard is None)!=(toolchain is None):raise Refused('internal test services must be supplied together')
         if guard is None:observer,guard,toolchain=real_services(private_tmp,runtime_profile)
         guard.check(preflight=True)
         from paged_metal_requests import RequestIndex,PAGE_MAX
-        index=RequestIndex(requests,private_tmp,guard,api=__import__('sys').modules[__name__])
-        summary['requests']=index.request_count;summary['request_recovery']=index.recovery()
+        if incremental:
+            request_pins = _new_request_pins(requests, new_requests)
+            summary.update(requests=len(new_requests), request_tree_scans=0)
+        else:
+            index=RequestIndex(requests,private_tmp,guard,api=__import__('sys').modules[__name__])
+            summary['requests']=index.request_count;summary['request_recovery']=index.recovery()
+        request_count = summary['requests']
         def notify(force=False):
             done=summary['built']+summary['skipped']+summary.get('reused_products',0)
-            if progress is not None and index.request_count and(force or done%32==0):progress(dict(kind='libraries',done=done,total=index.request_count))
+            if progress is not None and request_count and(force or done%32==0):progress(dict(kind='libraries',done=done,total=request_count))
         notify(True)
-        results_fd,results_tmp=tempfile.mkstemp(prefix='builder-results-',suffix='.jsonl',dir=private_tmp)
+        if not incremental:
+            results_fd,results_tmp=tempfile.mkstemp(prefix='builder-results-',suffix='.jsonl',dir=private_tmp)
         def record_result(value):
             if len(summary['results'])<PAGE_MAX:summary['results'].append(value)
             else:summary['results_preview_truncated']=True
             encoded=canonical(value)+b'\n'
-            if os.write(results_fd,encoded)!=len(encoded):raise Refused('short result log write')
+            if results_fd is not None and os.write(results_fd,encoded)!=len(encoded):raise Refused('short result log write')
             notify()
-        for deferred in index.deferred():record_result(deferred)
+        if index is not None:
+            for deferred in index.deferred():record_result(deferred)
         configure=getattr(toolchain,'configure_registration',None)
         if callable(configure):configure(root)
         build_id,manifest=toolchain.identify(guard)
         if not HEX.fullmatch(build_id)or digest(canonical(manifest))!=build_id:raise Refused('invalid toolchain build identity')
         summary['build_id']=build_id
+        if incremental:
+            registration = getattr(toolchain, 'registration', None)
+            environment = (registration.active['toolchain']['environment']
+                           if registration is not None and registration.active is not None
+                           else toolchain.preparation_environment(guard))
+            environment_id = digest(canonical(environment))
+            if (build_id, environment_id) != expected_local:
+                raise Refused('new request batch changed its selected compiler environment')
+            summary['preparation_environment_identity'] = environment_id
         artifacts=child_directory(artifact_root,build_id,create=True)
         build_record=artifacts/'build.json'
         if os.path.lexists(build_record):
             if canonical(read_json(build_record))!=canonical(manifest):raise Refused('existing build manifest identity mismatch')
+        elif incremental:raise Refused('selected build record is missing')
         else:atomic_json(build_record,manifest)
         # A previous COMPLETE audit may skip repeated request/library byte
         # reads only with continuous Darwin change history and the CURRENT
@@ -649,7 +427,7 @@ def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtim
         from startup_change_journal import query as journal_query,unchanged as journal_unchanged
         audit_path=artifact_root/('.verified-'+build_id+'.json')
         audit_roots=[requests,artifacts];audit_token=None;audit_binding=None;reuse=False
-        if callable(getattr(toolchain,'preparation_environment',None)):
+        if not incremental and callable(getattr(toolchain,'preparation_environment',None)):
             try:environment=toolchain.preparation_environment(guard)
             except (OSError,ValueError,Refused)as error:
                 if isinstance(error,Stopped):raise
@@ -681,10 +459,19 @@ def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtim
             return summary
         equivalent=equivalent_builds(artifact_root,build_id,manifest,guard)
         adoption_environment_checked=False
-        for batch in index.batches():
+        for batch in ((new_requests,) if incremental else index.batches()):
           for key in batch:
             guard.check(preflight=True)
-            request,source=index.load_owned(key,cohort)
+            if incremental:
+                request_folder = requests / key[:2]
+                key_pins = {}
+                for suffix in ('.json', '.metal'):
+                    name = key + suffix
+                    stamp = request_pins[request_folder / name]
+                    key_pins[name] = (stamp[0], stamp[1], stamp[5])
+                request, source = load_request(request_folder, key, cohort, pins=key_pins)
+            else:
+                request,source=index.load_owned(key,cohort)
             from compilation_domains import library_product_key
             product_key=library_product_key(request,build_id)
             try:complete=already_succeeded(artifacts,request,build_id)
@@ -696,6 +483,8 @@ def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtim
                 except(OSError,ValueError,TypeError,KeyError,Refused):pass
                 summary['skipped']+=1;record_result(dict(key=key,status='skipped-verified',compile_product_id=product_key));continue
             previous=pair_pins(artifacts,key)
+            if incremental and previous:
+                raise Refused('incomplete new-request artifact requires original recovery')
             with tempfile.TemporaryDirectory(prefix=key+'-',dir=private_tmp)as scratch:
                 scratch=Path(scratch);snapshot=scratch/'source.metal';air=scratch/'output.air';library=scratch/'output.metallib'
                 write_new(snapshot,source);del source
@@ -738,10 +527,33 @@ def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtim
             record_result(dict(key=key,status='reused-verified-product'if reused else'built',compile_product_id=product_key,
                                repaired=history is not None,retained_previous=str(history)if history is not None else None,
                                adoption_provenance=str(provenance)if provenance is not None else None))
-        if adoption_environment_checked:toolchain.unchanged(guard)
-        summary['status']='partial'if index.deferred_count else'passed'
+        if adoption_environment_checked or incremental:toolchain.unchanged(guard)
+        if incremental:
+            # Hand off only the new files actually checked, with a before/after
+            # fence around the ordinary receipt verifier and exact row hashes.
+            from launcher_game_catalog import file_sha
+            added = {}
+            for key in new_requests:
+                guard.check(preflight=True)
+                input_folder = requests / key[:2]
+                paths = (input_folder / (key + '.json'), input_folder / (key + '.metal'),
+                         artifacts / (key + '.json'), artifacts / (key + '.metallib'))
+                pins = {path: _session_stat(path.lstat()) for path in paths}
+                request, _ = load_request(input_folder, key, cohort)
+                if not already_succeeded(artifacts, request, build_id):
+                    raise Refused('new request has no admitted library')
+                for path in paths:
+                    st = path.lstat()
+                    if st.st_mode & 0o022:
+                        raise Refused('unsafe new product file')
+                    added[str(path)] = ['file', *file_sha(path, guard.check), st.st_mode, st.st_uid, st.st_gid]
+                _check_batch_pins(pins)
+            _check_batch_pins(request_pins)
+            summary['added_rows'] = added
+        summary['status']='partial'if index is not None and index.deferred_count else'passed'
         notify(True)
-        summary['request_window']=dict(max_batch=index.max_batch_len,max_final_pins=index.max_pin_count)
+        if index is not None:
+            summary['request_window']=dict(max_batch=index.max_batch_len,max_final_pins=index.max_pin_count)
         if summary['status']=='passed' and audit_binding is not None and audit_token is not None:
             body=dict(binding=audit_binding,journal=audit_token)
             raw=canonical(dict(body=body,sha256=digest(canonical(body))))
@@ -758,6 +570,20 @@ def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtim
         summary['error']=str(error)[:1024]
         if isinstance(error,Stopped):summary['stop_kind']='time-budget'if isinstance(error,BudgetExpired)else'protection'
     finally:
+        # The same cohort lock covers loose outputs and their optional indexed
+        # storage. Failure of this envelope preserves original loose admission;
+        # protection/interruption remains a stopped preparation, never fallback.
+        if summary['status'] in ('passed','partial') and summary.get('build_id'):
+            try:
+                from metal_library_container import publish as publish_containers
+                summary['library_containers'] = publish_containers(
+                    folder,cohort,summary['build_id'],guard=guard,
+                    **({'keys':new_requests} if incremental else {}))
+            except (Stopped,KeyboardInterrupt) as error:
+                summary.update(status='stopped',error=str(error)[:1024],
+                               stop_kind='time-budget'if isinstance(error,BudgetExpired)else'protection')
+            except (OSError,ValueError,TypeError,KeyError) as error:
+                summary['library_containers'] = dict(status='loose-fallback',error=str(error)[:512])
         if results_fd is not None:
             try:
                 os.fsync(results_fd);os.close(results_fd);results_fd=None
@@ -772,9 +598,9 @@ def build(root=None,cohort=None,*,enabled=False,guard=None,toolchain=None,runtim
             except Exception as error:
                 if summary['status']!='stopped':summary['status']='failed'
                 summary['index_cleanup_error']=str(error)[:512]
+        report_registration=getattr(toolchain,'registration_work',None)
+        if callable(report_registration):summary['toolchain_registration']=report_registration()
         if summary_path is not None:
-            report_registration=getattr(toolchain,'registration_work',None)
-            if callable(report_registration):summary['toolchain_registration']=report_registration()
             try:atomic_json(summary_path,summary)
             except Exception as error:
                 # Preserve a lock/memory stop even when its diagnostic cannot be
@@ -981,7 +807,6 @@ class PreparationSession:
         self.validation_generation+=1
         if self.snapshot is not None:self.snapshot.close()
         self.snapshot=self.toolchain=self.summary=self.scope=self.environment=self.audit=None
-
 
 
 class _ValidationAnchor:

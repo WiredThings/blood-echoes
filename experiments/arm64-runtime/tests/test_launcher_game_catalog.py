@@ -7,6 +7,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import launcher_game_catalog as catalog
 
 
+def authored_capture_ready(output, identity, *, game_root=None, index=''):
+    for name in catalog.CAPTURE_FILES:
+        path=output/name;path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text('{}')
+    (output/'catalog.json').write_text(json.dumps(dict(game_root=game_root) if game_root is not None else {})+'\n')
+    (output/'static-program-index.jsonl').write_text(index)
+    catalog.write_json(output/'READY.json',dict(schema=1,identity=identity,status='indexed',
+        files=catalog.output_receipt(output),resource_audit='explicit-only',
+        resources=catalog.CAPTURE_ONLY_RESOURCES,complete_pso_claim=False))
+
+
 class AutomaticCatalogue(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -23,11 +34,7 @@ class AutomaticCatalogue(unittest.TestCase):
 
     def runner(self, path, check):
         check(); request = json.loads(path.read_text()); self.calls.append(request)
-        output = Path(request['output'])
-        (output / 'catalog.json').write_text(json.dumps(dict(game_root=request['game_root']))+'\n')
-        (output / 'static-program-index.jsonl').write_text('')
-        catalog.write_json(output / 'READY.json', dict(schema=1, identity=request['identity'],
-            files=catalog.output_receipt(output), complete_pso_claim=False))
+        authored_capture_ready(Path(request['output']),request['identity'],game_root=request['game_root'])
 
     def prepare(self, **kw):
         with patch.object(catalog, 'scanner_identity', return_value='b' * 64):
@@ -41,6 +48,7 @@ class AutomaticCatalogue(unittest.TestCase):
         self.assertTrue(result['index'].exists())
         self.assertTrue(result['report']['default_enabled'])
         self.assertFalse(result['report']['full_pso_claim'])
+        self.assertIs(self.calls[0]['resource_audit'], False)
 
     def test_new_catalogue_reuses_original_snapshot_byte_proof_without_rereading_game(self):
         from test_launcher_source_view import SourceView
@@ -80,6 +88,38 @@ class AutomaticCatalogue(unittest.TestCase):
             ready=game.parent/'READY.json';old=ready.read_bytes();value=json.loads(old);value['proof']['files'][0]['sha256']='0'*64;ready.write_text(json.dumps(value))
             self.assertIsNone(catalog.registered_snapshot_hashes(game,cache,lambda:None));self.assertNotEqual(old,ready.read_bytes())
 
+    def test_registered_snapshot_receipt_is_held_once_without_hash_read_hash_reopens(self):
+        from test_launcher_source_view import SourceView
+        authored=SourceView();authored.setUp();self.addCleanup(authored.tearDown)
+        with authored.history():
+            selected=authored.prepare();game=selected['game_root'];ready=game.parent/'READY.json'
+            original_hash=catalog.file_sha;original_text=Path.read_text
+            def no_receipt_hash(path,*args):
+                self.assertNotEqual(Path(path),ready,'snapshot receipt reopened for a redundant hash')
+                return original_hash(path,*args)
+            def no_receipt_reopen(path,*args,**kwargs):
+                self.assertNotEqual(Path(path),ready,'decoded JSON reopened after validation')
+                return original_text(path,*args,**kwargs)
+            with patch.object(catalog,'file_sha',side_effect=no_receipt_hash),patch.object(Path,'read_text',new=no_receipt_reopen):
+                result=catalog.registered_snapshot_hashes(game,authored.gpu/'automatic-game-inputs',lambda:None)
+            self.assertIsNotNone(result)
+
+    def test_held_receipt_rejects_bounds_links_and_replacement_during_read(self):
+        path=self.base/'receipt.json';raw=b'{"verified":true}';path.write_bytes(raw)
+        self.assertEqual(catalog._receipt_bytes(path,len(raw),lambda:None),raw)
+        with self.assertRaises(ValueError):catalog._receipt_bytes(path,len(raw)-1,lambda:None)
+        link=self.base/'receipt-link';link.symlink_to(path)
+        with self.assertRaises(ValueError):catalog._receipt_bytes(link,1024,lambda:None)
+        original_read=catalog.os.read;changed=False
+        def replaced(fd,size):
+            nonlocal changed
+            value=original_read(fd,size)
+            if not changed:
+                changed=True;other=self.base/'replacement.json';other.write_bytes(raw);catalog.os.replace(other,path)
+            return value
+        with patch.object(catalog.os,'read',side_effect=replaced),self.assertRaisesRegex(ValueError,'changed during read'):
+            catalog._receipt_bytes(path,1024,lambda:None)
+
     def test_identical_mod_bytes_reuse_catalogue_with_its_proven_readonly_source_root(self):
         from test_launcher_source_view import SourceView
         authored=SourceView();authored.setUp();self.addCleanup(authored.tearDown)
@@ -113,6 +153,36 @@ class AutomaticCatalogue(unittest.TestCase):
             self.assertNotEqual(previous['identity'], current['identity'])
             self.assertTrue(previous['index'].exists())
             previous = current
+
+    def test_compatible_exact_generation_reused_when_current_pointer_is_another_mod(self):
+        first=self.prepare();path=self.game/'game.bin';raw=path.read_bytes()
+        path.write_bytes(b'another selected resource');self.prepare();path.write_bytes(raw)
+        with patch.object(catalog,'scanner_identity',return_value='c'*64),patch.object(catalog,'legacy_scanners',return_value=['b'*64]):
+            result=catalog.prepare(project=self.project,gpu_root=self.gpu,game_root=self.game,source_root=self.source,cohort='a'*64,runner=lambda *a: self.fail('unchanged compatible selected source was decoded'))
+        self.assertEqual(result['generation'],first['generation']);self.assertEqual(result['report']['status'],'reused')
+        self.assertEqual(result['report']['scanner_identity'],'b'*64);self.assertEqual(result['report']['scheduler_identity'],'c'*64)
+        self.assertEqual(len(self.calls),2)
+    def test_compatible_scanner_resolution_runs_once_for_both_exact_lookup_stages(self):
+        first=self.prepare();path=self.game/'game.bin';raw=path.read_bytes()
+        path.write_bytes(b'another selected resource');self.prepare();path.write_bytes(raw)
+        with patch.object(catalog,'scanner_identity',return_value='c'*64),patch.object(catalog,'legacy_scanners',return_value=['b'*64])as resolve:
+            result=catalog.prepare(project=self.project,gpu_root=self.gpu,game_root=self.game,source_root=self.source,cohort='a'*64,runner=lambda *a:self.fail('compatible selected source decoded'))
+        self.assertEqual(resolve.call_count,1);self.assertEqual(result['generation'],first['generation'])
+    def test_compatible_generation_lookup_does_not_hide_changed_source(self):
+        first=self.prepare();(self.game/'game.bin').write_bytes(b'changed selected source')
+        with patch.object(catalog,'scanner_identity',return_value='c'*64),patch.object(catalog,'legacy_scanners',return_value=['b'*64]):
+            result=catalog.prepare(project=self.project,gpu_root=self.gpu,game_root=self.game,source_root=self.source,cohort='a'*64,runner=self.runner)
+        self.assertNotEqual(result['generation'],first['generation']);self.assertEqual(result['report']['status'],'indexed')
+        self.assertEqual(result['report']['scanner_identity'],'c'*64);self.assertEqual(len(self.calls),2)
+    def test_compatible_generation_lookup_rejects_corrupt_output(self):
+        first=self.prepare();path=self.game/'game.bin';raw=path.read_bytes()
+        path.write_bytes(b'another selected resource');self.prepare();path.write_bytes(raw)
+        (first['generation']/'static-program-index.jsonl').write_text('changed metadata')
+        with patch.object(catalog,'scanner_identity',return_value='c'*64),patch.object(catalog,'legacy_scanners',return_value=['b'*64]):
+            result=catalog.prepare(project=self.project,gpu_root=self.gpu,game_root=self.game,source_root=self.source,cohort='a'*64,runner=self.runner)
+        self.assertNotEqual(result['generation'],first['generation']);self.assertEqual(result['report']['status'],'indexed')
+        self.assertEqual(result['report']['cache_recovery'],'legacy-static-metadata-invalid')
+        self.assertEqual((first['generation']/'static-program-index.jsonl').read_text(),'changed metadata')
 
     def test_option_cohort_kept_separate_from_static_source_identity(self):
         first = self.prepare(); second = self.prepare(cohort='c' * 64)
@@ -213,6 +283,124 @@ class AutomaticCatalogue(unittest.TestCase):
                             and not row['dynamic_requirement_proven'] for row in compute_gaps))
         self.assertEqual(result, catalog.read_ready(output, 'd' * 64))
         self.assertEqual(sources, catalog.source_inventory(self.game))
+        self.assertNotIn('resource_audit', result) # Historical requests still run the audit.
+        self.assertGreater(result['resources']['files'], 0)
+
+        def actual_runner(request, check):
+            check()
+            job = json.loads(request.read_text())
+            self.assertIs(job['resource_audit'], False)
+            catalog.build_static(**job)
+
+        with patch('full_game_catalog.Scanner', side_effect=AssertionError('Play ran full audit')):
+            fast = catalog.prepare(project=self.project, gpu_root=self.gpu, game_root=self.game,
+                source_root=native, cohort='a' * 64, runner=actual_runner)
+        new = fast['generation']
+        ready = catalog.read_ready(new, fast['identity'])
+        self.assertEqual(ready['resource_audit'], 'explicit-only')
+        self.assertEqual(ready['resources'], dict(status='explicit-audit-only', files=0, bytes=0))
+        self.assertFalse((new / 'resources').exists())
+        for name in ('catalog.json', 'static-program-index.jsonl', 'gnm/headers.jsonl',
+                     'accepted-headers.jsonl', 'gaps.jsonl'):
+            self.assertEqual((output / name).read_bytes(), (new / name).read_bytes(), name)
+        from prepare_fetch_capture_receipt import receipt
+        backend=self.source/'authored-native-library';backend.write_bytes(b'fixture backend identity')
+        def capture(generation):
+            return receipt(game_root=self.game,catalog=generation/'catalog.json',
+                index=generation/'static-program-index.jsonl',backend=backend,runtime_source_root=native)
+        self.assertEqual(capture(output),capture(new))
+
+        required=new/'gnm/headers.jsonl'
+        required.unlink()
+        ready['files']=[row for row in ready['files'] if row['path']!='gnm/headers.jsonl']
+        catalog.write_json(new/'READY.json',ready)
+        with self.assertRaisesRegex(ValueError,'incomplete capture-only'):
+            catalog.read_ready(new, fast['identity'])
+        ready.pop('resource_audit');ready.pop('status')
+        catalog.write_json(new/'READY.json',ready)
+        with self.assertRaisesRegex(ValueError,'identity or state'):
+            catalog.read_ready(new, fast['identity'])
+
+    def test_original_complete_ready_is_reused_and_full_outputs_keep_original_fence(self):
+        def previous_runner(path, check):
+            request=json.loads(path.read_text());self.calls.append(request)
+            output=Path(request['output']);(output/'gnm').mkdir();(output/'resources').mkdir()
+            for name in (*catalog.CAPTURE_FILES, *('resources/'+n for n in catalog.RESOURCE_FILES)):
+                (output/name).write_text(json.dumps(dict(game_root=request['game_root']))+'\n')
+            catalog.write_json(output/'READY.json',dict(schema=1,identity=request['identity'],
+                status='indexed',files=catalog.output_receipt(output),complete_pso_claim=False))
+        previous=self.prepare(runner=previous_runner)
+        with patch('full_game_catalog.Scanner',side_effect=AssertionError('old valid generation rebuilt')):
+            current=self.prepare(runner=lambda *_:self.fail('compatible old receipt did not reuse'))
+        self.assertEqual(current['generation'],previous['generation'])
+        self.assertEqual(current['report']['status'],'reused')
+        generation=previous['generation'];audit=generation/'resources/models.jsonl'
+        audit.write_text('changed original output')
+        with self.assertRaisesRegex(ValueError,'static metadata changed'):
+            catalog.read_ready(generation,previous['identity'])
+        audit.unlink()
+        ready=json.loads((generation/'READY.json').read_text())
+        ready['files']=[row for row in ready['files'] if row['path']!='resources/models.jsonl']
+        catalog.write_json(generation/'READY.json',ready)
+        with self.assertRaisesRegex(ValueError,'incomplete audited'):
+            catalog.read_ready(generation,previous['identity'])
+
+    def test_capture_only_keeps_the_original_source_fence_before_ready(self):
+        import startup_change_journal as journal
+        target=self.gpu/'capture-fence';target.mkdir()
+        source=self.game/'game.bin';original=catalog.source_inventory(self.game)
+        def changed(**kw):
+            self.assertIs(kw['resource_audit'],False)
+            source.write_bytes(b'changed before generation')
+            return build(**kw)
+        build=catalog._build_static
+        with (
+            patch.object(journal,'unchanged',return_value=False),
+            patch.object(catalog,'_build_static',side_effect=changed),
+            patch('game_shader_catalog.inventory',return_value=dict(packages=[])),
+            patch('gnm_shader_metadata.census') as census,
+            patch('static_program_links.collect',return_value=([],[],{})),
+        ):
+            def no_rows(_root,_catalog,output,**_kw):
+                output.mkdir();(output/'headers.jsonl').write_text('')
+            census.side_effect=no_rows
+            with self.assertRaisesRegex(ValueError,'inputs changed during static preparation'):
+                catalog.build_static(game_root=self.game,source_root=self.source,output=target,
+                    identity='1'*64,source_files=original,resource_audit=False)
+        self.assertFalse((target/'READY.json').exists())
+
+
+class ReplayCompatibility(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name).resolve();tools=self.root/'tools';tools.mkdir()
+        for name in catalog.DEPENDENCIES:shutil.copy2(catalog.TOOLS/name,tools/name)
+        loader=self.root/'vendor/blood_echoes/loader/prepare.py';loader.parent.mkdir(parents=True)
+        shutil.copy2(catalog.TOOLS.parent/'vendor/blood_echoes/loader/prepare.py',loader)
+        self.source=self.root/'native';header=self.source/'shader_recompiler/runtime_info.h';header.parent.mkdir(parents=True);header.write_text('authored native enum bytes')
+        self.tools=tools;self.patch=patch.object(catalog,'TOOLS',tools);self.patch.start();self.addCleanup(self.patch.stop)
+    def test_audited_output_only_change_reuses_real_previous_parser_namespace(self):
+        current=catalog.scanner_identity(self.source);previous=catalog.replay_compatible_scanners(self.source)
+        self.assertEqual(len(previous),1);self.assertNotEqual(current,previous[0])
+        self.assertEqual(catalog.resource_parser_identity(self.source),previous[0])
+        self.assertEqual(catalog.legacy_scanners(self.source),previous)
+    def test_unapproved_reader_or_controller_change_disables_previous_namespace(self):
+        for name,before,after in [('full_game_catalog.py','LIMIT=','LIMIT_CHANGED='),('launcher_game_catalog.py','MAX_FILES = 100000','MAX_FILES = 100001')]:
+            p=self.tools/name;original=p.read_text()
+            # A changed reader byte, even an appended comment, is outside the
+            # one audited serialization transformation and must fail closed.
+            changed=original+'\n# unapproved reader edit\n'if name=='full_game_catalog.py'else original.replace(before,after)
+            self.assertNotEqual(changed,original);p.write_text(changed)
+            self.assertEqual(catalog.replay_compatible_scanners(self.source),[])
+            self.assertEqual(catalog.resource_parser_identity(self.source),catalog.scanner_identity(self.source))
+            p.write_text(original)
+    def test_other_parser_and_native_abi_changes_do_not_reuse_previous_namespace(self):
+        old=catalog.resource_parser_identity(self.source)
+        for p in [self.tools/'game_shader_catalog.py',self.source/'shader_recompiler/runtime_info.h']:
+            raw=p.read_bytes();p.write_bytes(raw+b'\nchanged parser or ABI bytes\n')
+            self.assertNotEqual(catalog.resource_parser_identity(self.source),old)
+            self.assertNotIn(old,catalog.legacy_scanners(self.source));p.write_bytes(raw)
 
 
 if __name__ == '__main__': unittest.main()

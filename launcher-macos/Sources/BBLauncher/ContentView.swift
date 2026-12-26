@@ -61,7 +61,7 @@ struct ContentView: View {
         .navigationTitle("Blood Echoes")
         .navigationSubtitle(model.statusText)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            model.refreshChecks()
+            model.refreshChangedInputs()
         }
     }
 }
@@ -173,7 +173,7 @@ struct PlayBar: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!model.canPlay)
+                .disabled(!model.canRequestPlay)
             }
         }
         .padding(.horizontal, 20)
@@ -727,14 +727,14 @@ struct ModsSection: View {
                     Text(mod.name)
                     Spacer()
                     Button {
-                        model.moveMod(mod.name, by: -1)
+                        model.moveMod(mod.id, by: -1)
                     } label: {
                         Image(systemName: "chevron.up")
                     }
                     .buttonStyle(.borderless)
                     .help(L10n.key("Load earlier"))
                     Button {
-                        model.moveMod(mod.name, by: 1)
+                        model.moveMod(mod.id, by: 1)
                     } label: {
                         Image(systemName: "chevron.down")
                     }

@@ -2,7 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-import copy,hashlib,json,os,sys,tempfile,unittest
+import copy,hashlib,json,os,shutil,sys,tempfile,unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import local_metal_builder as b
 import tool_environment_registration as r
@@ -31,8 +31,58 @@ class Registered(unittest.TestCase):
  def quick(self,runner,guard):guard.check();self.context_calls+=1;return dict(os_build='AUTHOR',selection=self.selection)
  def new(self):return r.Registration(self.cache,quick_context=self.quick)
  def save(self):self.assertTrue(self.reg.save(self.chain,self.guard));self.assertGreater(self.checks,0)
+ def test_native_code_checkpoint_preserves_pins_overlap_and_late_failure(self):
+  old=dict(schema=1,complete=True,code_roots=True,pins={'tools':[1]},cursor=5,events=[[1,2,256,'/tools/a']])
+  with patch.object(r.journal,'query',return_value=old):self.save()
+  before=self.reg.path.read_bytes()
+  for result in [None,dict(old,unchanged=False,next_cursor=9999)]:
+   with patch.object(r.journal,'query',return_value=result):
+    self.assertIsNone(self.new().load(self.chain,self.guard))
+   self.assertEqual(self.reg.path.read_bytes(),before)
+  fresh=dict(old,unchanged=True,next_cursor=9999)
+  for result in [dict(fresh,pins={}),dict(fresh,code_roots=False),dict(fresh,complete=False)]:
+   with patch.object(r.journal,'query',return_value=result):
+    self.assertIsNone(self.new().load(self.chain,self.guard))
+   self.assertEqual(self.reg.path.read_bytes(),before)
+  with patch.object(r.journal,'query',return_value=fresh)as query:
+   new=self.new();self.assertEqual(new.load(self.chain,self.guard)[0],self.chain.build_id)
+   query.assert_called_once_with(new.active['roots'],old,code_roots=True)
+  after=json.loads(self.reg.path.read_text())['body'];expected=json.loads(before)['body']
+  expected['journal']['cursor']=9999;self.assertEqual(after,expected)
+  self.meta.write_text('new SDK')
+  self.assertIsNone(self.new().load(self.chain,self.guard))
+ def test_only_reviewed_tool_history_update_keeps_warm_schedule(self):
+  import quick_restart_preparation as quick
+  name='tool_environment_registration.py'
+  actual=hashlib.sha256(Path(r.__file__).read_bytes()).hexdigest()
+  self.assertEqual(quick._gpu_tool_identity(name,actual),'b3001747d1cb6bb820e5081da54e638541860218649047b86506c2527b4cf7e7')
+  self.assertEqual(quick._gpu_tool_identity(name,'1'*64),'1'*64)
  def test_registered_identity_reuses_without_full_probe(self):
   self.save();before=self.checks;new=self.new();got=new.load(self.chain,self.guard);self.assertEqual(got[0],self.chain.build_id);self.assertEqual(self.checks,before);self.assertTrue(new.current(self.chain,self.guard));self.assertEqual(new.stats['reused'],1)
+ def relocated_rules(self):
+  folder=self.root/'moved-package/native-runtime-tools';folder.mkdir(parents=True)
+  for name in ('tool_environment_registration.py','metal_library_protocol.py','local_metal_builder.py'):shutil.copyfile(Path(r.__file__).with_name(name),folder/name)
+  return folder
+ def test_same_rule_bytes_at_new_package_path_reuse_real_tool_registration(self):
+  self.save();before=self.checks;folder=self.relocated_rules()
+  with patch.object(r,'__file__',str(folder/'tool_environment_registration.py')):
+   new=self.new();self.assertEqual(new.binding,self.reg.binding);got=new.load(self.chain,self.guard)
+  self.assertEqual(got[0],self.chain.build_id);self.assertEqual(self.checks,before);self.assertEqual(new.stats['full_probes'],0)
+ def test_changed_rule_bytes_after_package_move_require_full_registration(self):
+  self.save();folder=self.relocated_rules();path=folder/'metal_library_protocol.py';path.write_bytes(path.read_bytes()+b'\n# changed real rule\n')
+  with patch.object(r,'__file__',str(folder/'tool_environment_registration.py')):self.assertIsNone(self.new().load(self.chain,self.guard))
+ def test_producer_dispatch_change_does_not_reprobe_registered_tools(self):
+  self.save()
+  folder = self.relocated_rules()
+  producer = folder / 'local_metal_builder.py'
+  producer.write_bytes(producer.read_bytes() + b'\n# dispatch edit\n')
+  with patch.object(r, '__file__', str(folder/'tool_environment_registration.py')):
+   registration = self.new()
+   self.assertEqual(registration.load(self.chain, self.guard)[0], self.chain.build_id)
+   self.assertEqual(registration.stats['full_probes'], 0)
+ def test_old_absolute_rule_binding_is_preserved_for_normal_reregistration(self):
+  self.save();doc=json.loads(self.reg.path.read_text());old=doc['body']['binding'];old['schema']=1;old['rules']={'/old/package/'+name:sha for name,sha in old['rules'].items()};doc['sha256']=b.digest(b.canonical(doc['body']));self.reg.path.write_text(json.dumps(doc));before=self.reg.path.read_bytes()
+  self.assertIsNone(self.new().load(self.chain,self.guard));self.assertEqual(self.reg.path.read_bytes(),before)
  def test_developer_selection_change_requests_full_probe(self):
   self.save();self.selection='changed-developer';self.assertIsNone(self.new().load(self.chain,self.guard))
  def test_binary_rewrite_with_restored_mtime_is_not_reused(self):

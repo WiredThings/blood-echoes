@@ -19,6 +19,16 @@ class ModuleControllerControls(unittest.TestCase):
   with patch.object(m,'stage_input_identity',side_effect=lambda u,s,*args:s['serialized_spec_sha256']),patch.object(m,'verify_existing_module',side_effect=verify)as gate:
    self.assertEqual(m.prepared_generic_targets([a],table,index,**kwargs),{stage_key(a,a['stages'][0])})
    self.assertEqual(m.prepared_generic_targets([a,b],table,index,**kwargs),set());self.assertGreaterEqual(gate.call_count,3)
+   admit,covered=m._generic_target_admission(index,**kwargs)
+   counted=[]
+   def units():
+    for row in (a,b):
+     counted.append(row)
+     yield row
+   targets,_,_,_=m.companion_targets(units(),{('source','vertex'):[dict(identity={'code_sha256':'real'})]},generic=admit)
+   key=stage_key(a,a['stages'][0])
+   self.assertEqual(counted,[a,b]);self.assertEqual(set(targets[key]),{'valid','bad'})
+   self.assertEqual(covered,{key:False})
    self.assertEqual(m.prepared_generic_targets([a],table,dict(modules={}),**kwargs),set())
   self.assertEqual(len(a['stages']),1);self.assertEqual(len(b['stages']),1)
  def test_required_typed_scope_keeps_unresolved_sources_as_explicit_gaps(self):
@@ -53,7 +63,8 @@ class ModuleControllerControls(unittest.TestCase):
    def prepare():return m.prepare(dict(catalog=catalog,index=idx,game_root=root,identity='1'*64,gpu_root=gpu),project=root,caches=[cache],component=dict(coherent_renderer=True,diagnostic_only=False,native_layout=layout,module_consumer_sha256='2'*64,backend_root=root),cohort='3'*64,selected_renderer='/authored',native_runner=native)
    with (patch.object(m,'coherent_component',return_value=dict(library_sha256='4'*64)),patch.object(m,'rows',return_value=[]),patch.object(m,'lookup_table',return_value={('d'*16,'compute'):[dict(identity={})]}),
        patch.object(m,'selected_units',side_effect=lambda *a,**k:iter([source])),patch.object(m,'stage_input_identity',return_value=uid),patch.object(m,'freeze_stage',side_effect=freeze),
-       patch.object(m,'canonical_packet',side_effect=lambda path,*a:json.loads(path.read_text())),patch.object(m,'validate_call'),patch('complete_geometry_psos.verify_receipt')):
+       patch.object(m,'canonical_packet',side_effect=lambda path,*a,source_products=None:json.loads(path.read_text())),patch.object(m,'validate_call'),patch('complete_geometry_psos.verify_receipt'),
+       patch('game_module_admission.canonical_packet',side_effect=lambda path,*a,source_products=None:json.loads(path.read_text())),patch('game_module_admission.validate_call'),patch('geometry_packet_admission.verify_receipt')):
     first=prepare();index_path=Path(first['module_index']);old=json.loads(index_path.read_text())['modules'][uid];bad=Path(old['receipt']);bad.write_bytes(b'corrupted original result');spirv=Path(old['spirv']);before=spirv.read_bytes()
     failure[0]=fail_once;second=prepare()
     if fail_once:

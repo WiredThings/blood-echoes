@@ -181,7 +181,7 @@ def _assemble(*,repository,native_source,build_root,renderer_build,cpu_build,
         module_consumer=str(products['module']),module_consumer_sha256=sha(products['module']),
         library=str(source_lib),library_sha256=sha(source_lib),layout=c['layout']['layout'],
         layout_sha256=c['layout']['layout_sha256'],source_root=c['layout']['source_root'],
-        coherent_renderer=True,diagnostic_only=False,automatic_capture_schema=1)
+        coherent_renderer=True,diagnostic_only=False,automatic_capture_schema=1,metal_library_container_schema=1)
     component_input=work/'GAME-PSO-COMPONENT.source.json';write(component_input,source_component)
     originals={'game-pso-preparer':products['worker'],'game-module-preparer':products['module']}
     def rewrite_worker(copied,old_library,final_library):

@@ -4,6 +4,7 @@
 #include "fex_compiled_units.h"
 #include <memory>
 #include <list>
+#include <map>
 #include <mutex>
 namespace BbFexDisk {
 struct CatalogRoute {uint64_t guest,host;};
@@ -35,19 +36,28 @@ struct VerifiedShard {
 class ShardProofs {
  struct Part{size_t key;std::shared_ptr<const VerifiedShard> proof;};
  struct Row{size_t shard;std::list<Part> parts;size_t bytes;};
- std::mutex mutex;std::list<Row> rows;size_t bytes{},evictions{},invalidations{},oversized{};
- static constexpr size_t RowBytes=sizeof(Row)+2*sizeof(void*);
+ std::mutex mutex;std::list<Row> rows;
+ using Position=std::list<Row>::iterator;
+ std::map<size_t,Position> positions;
+ size_t bytes{},evictions{},invalidations{},oversized{};
+ const size_t maximum;
+ // Account for the tree's value, links and colour/alignment along with the
+ // LRU row. Lookup no longer scans every retained logical shard under mutex.
+ static constexpr size_t RowBytes=sizeof(Row)+2*sizeof(void*)+sizeof(std::pair<const size_t,Position>)+4*sizeof(void*);
  static size_t PartBytes(const VerifiedShard& proof){return proof.RetainedBytes()+sizeof(Part)+2*sizeof(void*);}
- // Root and range keys belong to ONE original logical shard. Counting each
- // range against MaxRows would shrink effective reuse despite spare byte budget.
+ // Root and range keys belong to ONE original logical shard. The complete
+ // allocation budget bounds retention; a second arbitrary row cap wastes it.
  static size_t Group(size_t key){static_assert(sizeof(size_t)>=8);return key>>32?(key>>32)-1:key;}
- void EvictLast(){evictions+=rows.back().parts.size();bytes-=rows.back().bytes;rows.pop_back();}
+ void EvictLast(){evictions+=rows.back().parts.size();bytes-=rows.back().bytes;positions.erase(rows.back().shard);rows.pop_back();}
 public:
- static constexpr size_t MaxBytes=2u<<20,MaxRows=256;
+ static constexpr size_t MaxBytes=2u<<20;
+ explicit ShardProofs(size_t budget=MaxBytes):maximum(budget){Require(budget>=RowBytes&&budget<=MaxBytes,"FEX proof retention budget");}
  std::shared_ptr<const VerifiedShard> Find(size_t key,const FileStamp& stamp){
   std::scoped_lock guard{mutex};const auto group=Group(key);
-  for(auto i=rows.begin();i!=rows.end();++i)if(i->shard==group){
-   if(!(i->parts.front().proof->stamp==stamp)){bytes-=i->bytes;rows.erase(i);++invalidations;return {};}
+  auto found=positions.find(group);
+  if(found!=positions.end()){
+   auto i=found->second;
+   if(!(i->parts.front().proof->stamp==stamp)){bytes-=i->bytes;rows.erase(i);positions.erase(found);++invalidations;return {};}
    for(auto p=i->parts.begin();p!=i->parts.end();++p)if(p->key==key){
     auto proof=p->proof;i->parts.splice(i->parts.begin(),i->parts,p);rows.splice(rows.begin(),rows,i);return proof;
    }
@@ -57,19 +67,21 @@ public:
  }
  void Put(size_t key,std::shared_ptr<const VerifiedShard> proof){
   std::scoped_lock guard{mutex};const auto size=PartBytes(*proof),group=Group(key);
-  if(size>MaxBytes-RowBytes){++oversized;return;}
+  if(size>maximum-RowBytes){++oversized;return;}
   // Allocate before mutating rows. Once a new empty row exists below, splice
   // cannot throw and leave an empty group visible after allocation failure.
   std::list<Part> incoming;incoming.push_front({key,proof});
-  auto row=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return r.shard==group;});
-  if(row!=rows.end()&&!(row->parts.front().proof->stamp==proof->stamp)){bytes-=row->bytes;rows.erase(row);row=rows.end();++invalidations;}
+  auto found=positions.find(group);auto row=found==positions.end()?rows.end():found->second;
+  if(row!=rows.end()&&!(row->parts.front().proof->stamp==proof->stamp)){bytes-=row->bytes;rows.erase(row);positions.erase(found);row=rows.end();++invalidations;}
   if(row==rows.end()){
-   while(!rows.empty()&&(bytes>MaxBytes-RowBytes-size||rows.size()>=MaxRows))EvictLast();
-   rows.push_front({group,{},RowBytes});bytes+=RowBytes;
+   while(!rows.empty()&&bytes>maximum-RowBytes-size)EvictLast();
+   rows.push_front({group,{},RowBytes});
+   try{positions.emplace(group,rows.begin());}catch(...){rows.pop_front();throw;}
+   bytes+=RowBytes;
   }else{
    rows.splice(rows.begin(),rows,row);
    for(auto p=rows.front().parts.begin();p!=rows.front().parts.end();++p)if(p->key==key){const auto old=PartBytes(*p->proof);bytes-=old;rows.front().bytes-=old;rows.front().parts.erase(p);break;}
-   while(bytes>MaxBytes-size){
+   while(bytes>maximum-size){
     if(rows.size()>1)EvictLast();
     else{auto& r=rows.front();const auto old=PartBytes(*r.parts.back().proof);bytes-=old;r.bytes-=old;r.parts.pop_back();++evictions;}
    }

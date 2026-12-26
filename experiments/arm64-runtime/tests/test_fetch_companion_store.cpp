@@ -46,7 +46,27 @@ int main(int argc,char**argv){try{
  {C::InflightBudget budget;C::Mailbox mailbox;Pause pause;C::MailboxTestAccess::BeforeWait(mailbox,Pause::Hook,&pause);auto waiter=std::async(std::launch::async,[&]{return mailbox.WaitPop();});Check(pause.entered.try_acquire_for(std::chrono::seconds(1)),"full companion waiter false-predicate gap controlled");C::Pending pending{c,budget.TryAcquire()};Check(!mailbox.Push(std::move(pending))&&pending.lease,"full companion producer rejects wait-lock contention without consuming lease");pause.release.release();bool pushed=false;for(unsigned n=0;n<100&&!pushed;++n){pushed=mailbox.Push(std::move(pending));if(!pushed)usleep(1000);}Check(pushed,"last full companion admitted after wait gap");Check(waiter.wait_for(std::chrono::seconds(1))==std::future_status::ready,"full companion last notification not lost");auto active=waiter.get();Check(active&&budget.Count()==1,"writer retains full companion inflight lease");mailbox.Close();Check(!mailbox.WaitPop(),"closed companion mailbox drains then returns");active.reset();Check(budget.Count()==0,"active companion completion releases lease");}
  std::filesystem::path root=std::filesystem::canonical(argv[1]);chmod(root.c_str(),0700);std::string error;Check(!C::Store::Open(root,{},error),"no compound store without explicit marker");File(root/MarkerName,DevelopmentMarker);auto legacy=root/BbFetchStore::DirectoryName;std::filesystem::create_directory(legacy);File(legacy/"authored-old", "preserve raw store");auto old=Bytes(legacy/"authored-old");auto store=C::Store::Open(root,{},error);Check(bool(store),"owned development compound store opens");Check(store->Write(c,source,error),"single compound atomically published");auto path=root/C::DirectoryName/(C::Key(c)+".befetchc");auto committed=Bytes(path);auto disk=store->Read(C::Key(c),source,error);Check(disk&&disk->observed_spirv==c.observed_spirv&&disk->record==c.record,"streaming typed disk reader returns owned input and SPV");
  int cancel=0;Check(!store->Write(c,source,error,{Cancel,&cancel}),"cancel after full fsync refuses commit");Check(Bytes(path)==committed,"failed compound publication retains previous valid whole file");Check(Bytes(legacy/"authored-old")==old,"existing raw store unchanged");auto small=C::Store::Open(root,{committed.size(),10},error);Check(small&&!small->Write(c,source,error)&&Bytes(path)==committed,"compound quota refuses transient growth without eviction");
- {auto big_spv=std::vector<uint32_t>(260000,0);std::copy(spv.begin(),spv.end(),big_spv.begin());auto big=C::Make(Input(),after,environment,masks,builder,big_spv);big.association=c.association;Reject([&]{C::Encode(big,source);},"memory codec refuses duplicate large encoded allocation");Check(store->Write(big,source,error),"large valid companion streams without whole encoded copy");auto restored=store->Read(C::Key(big),source,error);Check(restored&&restored->observed_spirv==big_spv,"large compound streams back to owned arrays");}
+ {
+  auto big_spv=std::vector<uint32_t>(260000,0);
+  std::copy(spv.begin(),spv.end(),big_spv.begin());
+  auto big=C::Make(Input(),after,environment,masks,builder,big_spv);
+  big.association=c.association;
+  const auto key=C::Key(big);
+  Reject([&]{C::Encode(big,source);},"memory codec refuses duplicate large encoded allocation");
+  Check(store->Write(big,source,error),"large valid companion streams without whole encoded copy");
+  auto restored=store->Read(key,source,error);
+  Check(restored&&restored->observed_spirv==big_spv,"large compound streams back to owned arrays");
+  // The changed SPIR-V body word lies after the first read buffer. It does
+  // not alter any length, header, or source identity parsed by the reader.
+  const auto big_path=path.parent_path()/(key+".befetchc");
+  std::fstream file(big_path,std::ios::in|std::ios::out|std::ios::binary);
+  file.seekp(128*1024);
+  file.put('\x01');
+  file.close();
+  Check(bool(file),"late payload corruption fixture");
+  Check(!store->Read(key,source,error)&&error=="compound payload digest mismatch",
+        "streaming SHA rejects a changed later chunk before returning data");
+ }
  {std::filesystem::remove(path);std::filesystem::create_symlink(root/MarkerName,path);Check(!store->Read(C::Key(c),source,error)&&!store->Write(c,source,error),"compound symlink read and replacement rejected");Check(std::filesystem::is_symlink(path),"compound symlink never followed/deleted");}
  std::cout<<"FETCH_COMPANION_RESULT {\"passed\":"<<passed<<",\"single_atomic_blob\":true,\"two_inflight_budget\":true,\"game_started\":false,\"GPU_started\":false,\"guest_dereferenced\":false}\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}

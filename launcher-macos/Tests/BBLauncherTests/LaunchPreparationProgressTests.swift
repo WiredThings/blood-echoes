@@ -3,6 +3,17 @@ import XCTest
 @testable import BBLauncher
 
 final class LaunchPreparationProgressTests: XCTestCase {
+    func testIncrementalPipelinePhasesAdvanceTheExistingProgressUI() {
+        for phase in ["new-pso-keys", "record-pso-keys", "repair-pso-keys"] {
+            var progress = LaunchPreparationProgress()
+            progress.consume("Metal preparation phase: {\"phase\":\"\(phase)\",\"event\":\"start\"}")
+            XCTAssertEqual(progress.percent, 86)
+            progress.consume("Metal preparation phase: {\"phase\":\"\(phase)\",\"event\":\"end\",\"outcome\":\"returned\"}")
+            XCTAssertEqual(progress.percent, 93)
+            XCTAssertFalse(progress.failed)
+        }
+    }
+
     func testMetalWorkProgressKeepsCollectionSeparateFromReadyPipelines() {
         var p = LaunchPreparationProgress()
         p.consume(phase("local-libraries"))

@@ -27,5 +27,24 @@ int main(){
  Directory large{uint64_t(8)<<20,key,{shard},{},{}};large.entries.reserve(1000001);
  for(uint64_t n=0;n<1000001;++n)large.entries.push_back({n*4,0});
  auto bytes=Encode(large);auto verified=Decode(bytes,key,large.image_bytes);assert(verified.entries.size()==1000001);
+ assert(Encode(verified)==bytes);
+ RouteBuckets buckets;buckets.Build(verified);
+ assert(buckets.Bytes()<=8193*sizeof(uint32_t));
+ for(uint64_t i=0;i<verified.entries.size();++i){
+  assert(buckets.Find(verified,4*i)==&verified.entries[i]);
+  assert(!buckets.Find(verified,4*i+1));
+ }
+ assert(!buckets.Find(verified,UINT64_MAX)&&!buckets.Find(verified,large.image_bytes));
+ // A checksum-valid wire word with unexpected high bits must never alias slot 0.
+ for(size_t field:{size_t(0),size_t(8)}){
+  auto bad=Encode(good);bad[72+128*good.shards.size()+field+4]=std::byte{1};
+  auto digest=BbCpuCache::Hash(std::span<const std::byte>(bad).first(bad.size()-32));
+  memcpy(bad.data()+bad.size()-32,digest.data(),32);refuse(bad,key,16384);
+ }
+ Directory sparse{(512ull<<20),key,{shard},{{65535,0},{65536,0},{(512ull<<20)-1,0}},{}};
+ RouteBuckets sparse_map;sparse_map.Build(sparse);
+ for(const auto& e:sparse.entries)assert(sparse_map.Find(sparse,e.guest)==&e);
+ assert(!sparse_map.Find(sparse,131072));
+ Directory empty{10,key,{},{},{}};RouteBuckets blank;blank.Build(empty);assert(!blank.Find(empty,1));
  std::puts("FEX_DISK_FORMAT million-entry writer/reader regression passed");
 }

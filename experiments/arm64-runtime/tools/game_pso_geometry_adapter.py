@@ -5,22 +5,16 @@ this adapter never treats old cache metadata or a resolver miss as ready.
 """
 from pathlib import Path
 import copy,json,os
-from complete_geometry_psos import require_geometry,verify_receipt,verify_stage_binding
-from complete_pipeline_inputs import directory,digest
+from geometry_packet_admission import (require_geometry,verify_receipt,verify_stage_binding,
+    directory,digest,need,is_geometry,read_reference,validate_packet)
 from game_pso_owned_audit import checked_bytes
 from game_pso_progress_identity import input_identity
-from game_module_inputs import need
 from prepare_game_psos import new_bytes
 
 MAX_PACKET=256*1024
 MAX_TOTAL=8*1024*1024
 
-def is_geometry(unit):
- return unit.get('record_type')=='offline-pso-input'and any(s.get('logical_stage')=='geometry'for s in unit.get('stages',[]))
 
-def read_reference(ref,root,*,limit=1024*1024):
- path=Path(ref['path']);need(path.parent==root and path.name==ref['name'],'one owned frozen packet root')
- raw,_=checked_bytes(path,limit=limit,expected=ref['sha256']);need(len(raw)==ref['bytes'],'exact frozen reference extent');return raw
 
 def packet_reference(path,cache_root):
  root=directory(Path(cache_root));path=Path(path);need(path.is_relative_to(root)and path!=root,'stable GS packet below source controller cache')
@@ -54,35 +48,6 @@ def freeze_recipe(unit,layout,module_results,destination,cohort,artifact_cache_d
  packet=dict(packet_schema=2,manifest_schema=2,geometry_pso_schema=1,kind='owned-gcn-geometry-pso-input',candidate_only=True,runtime_cache_import_allowed=False,native_info_srt_allowed=False,walker_bytes_passed=0,cache_id=unit['namespace']['cache_id'],recipe_blob_identity=unit['recipe_blob_identity'],frozen_input_set_identity=unit['execution_policy']['candidate_preparation']['frozen_input_set_identity'],original_cache=unit['namespace']['cache'],current_cohort=cohort,artifact_cache_dir=str(artifact_cache_dir),allow_compile=True,key=new_bytes(dest,'key.bin',key),retranslation_profile=new_bytes(dest,'profile.bin',profile),layout=dict(bindings_size=layout['Backend::Bindings.size'],runtime_size=layout['RuntimeInfo.size'],graphics_key_size=layout['GraphicsPipelineKey.size']),stages=stages)
  new_bytes(dest,'packet.json',json.dumps(packet,sort_keys=True,separators=(',',':')).encode()+b'\n');reference=packet_reference(dest/'packet.json',dest.parent);validate_packet(unit,layout,reference,dest.parent,check);return reference
 
-def validate_packet(unit,layout,reference,cache_root,check=lambda:None):
- check();require_geometry(unit,layout);root=directory(Path(cache_root));path=Path(reference['path'])
- need(path.is_relative_to(root)and path.parent!=root,'owned indexed GS packet directory')
- base=directory(path.parent);raw=read_reference(reference,base,limit=MAX_PACKET);p=json.loads(raw)
- need(p.get('packet_schema')==2 and type(p.get('packet_schema'))is int and p.get('manifest_schema')==2 and p.get('geometry_pso_schema')==1 and p.get('kind')=='owned-gcn-geometry-pso-input','independent GS schema2 required')
- need(p.get('candidate_only')is True and p.get('runtime_cache_import_allowed')is False and p.get('native_info_srt_allowed')is False and type(p.get('walker_bytes_passed'))is int and p['walker_bytes_passed']==0,'GS candidate-only ownership contract')
- for field,value in dict(original_cache=unit['namespace']['cache'],cache_id=unit['namespace']['cache_id'],recipe_blob_identity=unit['recipe_blob_identity'],frozen_input_set_identity=unit['execution_policy']['candidate_preparation']['frozen_input_set_identity']).items():need(p.get(field)==value,'same actual GS recipe: '+field)
- expected=dict(bindings_size=layout['Backend::Bindings.size'],runtime_size=layout['RuntimeInfo.size'],graphics_key_size=layout['GraphicsPipelineKey.size']);need(p['layout']==expected,'current canonical GS layout')
- held={};total=0
- def take(ref):
-  nonlocal total
-  path=Path(ref['path']);need(path not in held,'unique packet file reference');b=read_reference(ref,base);total+=len(b);need(total<=MAX_TOTAL,'whole GS packet byte budget');held[path]=b;return b
- key=take(p['key']);profile=take(p['retranslation_profile']);need(p['key']['sha256']==unit['key']['reference']['sha256']and p['retranslation_profile']['sha256']==unit['profile']['reference']['sha256'],'same original key and profile')
- need(len(p['stages'])==len(unit['stages']),'all original GS stages required')
- actual={s['logical_stage']:s for s in p['stages']};need(len(actual)==len(p['stages']),'no duplicate frozen stages')
- for s in unit['stages']:
-  check();r=actual[s['logical_stage']]
-  need((r['hardware_stage'],r['program_hash'],r['permutation'],r['permutation_hash'])==(s['hardware_stage'],s['program_hash'],s['cache_local_permutation'],s['permutation_hash']),'exact GS stage/permutation association')
-  spec=take(r['spec']);spv=take(r['spirv']);receipt=json.loads(take(r['retranslation_receipt']))
-  need(r['spec'].get('source_offset')==24 and r['spec'].get('native_spec_only_reader_allowed')is True and r['spirv']['sha256']==s['spirv']['sha256'],'same exact spec-only/SPV input')
-  proof=r['source_provenance'];need(proof['title_id']=='CUSA03173'and proof['app_ver']=='01.09'and proof['code_prefix_verified']is True,'source controller fixed game provenance')
-  module=dict(program_hash=r['program_hash'],hardware_stage=r['hardware_stage'],logical_stage=r['logical_stage'],code=dict(sha256=proof['code_sha256']),spec=r['spec'],profile=p['retranslation_profile'],expected_spirv=r['spirv'],source_provenance=proof)
-  if s['hardware_stage']=='geometry':
-   rb=r['spec_rebinding'];at=layout['Backend::Bindings.size']+layout['RuntimeInfo.hw']+layout['HwGeometryRuntimeInfo.vs_copy']
-   need(rb['original_spec_sha256']==s['serialized_spec_sha256']and rb['runtime_span_offset']==at and rb['bytes']==16 and rb['serialized_span_zeroed']is True and rb['retired_pointer_exported']is False and len(spec[at:at+16])==16 and not any(spec[at:at+16]),'exact original GS spec and zero retired span')
-   c=r['gs_copy'];copy=take(c['code']);cp=c['source_provenance'];need(len(copy)==c['code']['bytes']and cp['code_sha256']==c['code']['sha256']and cp['container_sha256']==proof['container_sha256']and cp['entry_sha256']==proof['entry_sha256'],'same independently owned GS copy source');module['gs_copy']=c
-  else:need(r['spec']['sha256']==s['serialized_spec_sha256'],'same exact ordinary stage specialization')
-  verify_receipt(module,receipt,r['module_input_packet_sha256'])
- return p,held
 
 def admit(unit,layout,reference,cache_root,check=lambda:None):
  need(is_geometry(unit),'only GS enters independent adapter');validate_packet(unit,layout,reference,cache_root,check)

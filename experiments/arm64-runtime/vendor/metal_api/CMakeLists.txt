@@ -165,6 +165,16 @@ file(GLOB_RECURSE RECOMPILER CONFIGURE_DEPENDS shadps4/shader_recompiler/*.cpp)
 list(FILTER VIDEO_CORE EXCLUDE REGEX "renderdoc\\.cpp$")
 # The Metal backend (renderer_metal/) is added on Apple only, below.
 list(FILTER VIDEO_CORE EXCLUDE REGEX "/renderer_metal/")
+# Keep the native preparation compiler and typed wire readers as actual object
+# targets. The normal renderer uses these same objects and still owns runtime
+# cache/storage, guest resources and presentation separately.
+if (APPLE)
+    set(BB_GPU_TYPED_WIRE "${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/pipeline_cache_typed_wire.cpp")
+    set(BB_GPU_SHADER_NAME "${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/pipeline_cache_shader_name.cpp")
+    list(REMOVE_ITEM VIDEO_CORE "${BB_GPU_TYPED_WIRE}" "${BB_GPU_SHADER_NAME}")
+    set(BB_GPU_COMPILER_KERNEL ${RECOMPILER})
+    set(RECOMPILER)
+endif()
 set(COMMON
     shadps4/common/decoder.cpp shadps4/common/error.cpp
     shadps4/common/io_file.cpp shadps4/common/native_clock.cpp shadps4/common/number_utils.cpp
@@ -281,6 +291,10 @@ target_compile_definitions(bbgpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 # The historical option name remains a build-only baseline escape hatch.
 option(BB_DEV_FETCH_CAPTURE "Automatic validated local compiler-input capture" ON)
 option(BB_BUILD_GAME_PREPARATION "Build the native game preparation helpers" OFF)
+option(BB_BUILD_DETACHED_MODULE_COMPILER "Link the module preparer without the renderer DSO" OFF)
+if(BB_BUILD_DETACHED_MODULE_COMPILER AND NOT BB_BUILD_GAME_PREPARATION)
+    message(FATAL_ERROR "Detached module compiler requires BB_BUILD_GAME_PREPARATION")
+endif()
 set(BB_GAME_PREPARATION_SOURCE_ROOT "" CACHE PATH
     "Compile-time ARM runtime source root; does not select runtime data directories")
 # The scheduler also uses the real header-only audit scope (disabled unless requested).
@@ -338,6 +352,27 @@ if (APPLE)
         "-framework Foundation" "-framework Security" -lbz2 -lz -liconv)
 else()
     target_link_libraries(bbgpu PUBLIC PkgConfig::FFMPEG PkgConfig::X11)
+endif()
+
+if (APPLE)
+    function(bb_renderer_object_target target)
+        add_library(${target} OBJECT ${ARGN})
+        # Keep the same compiler, generated headers and compile-time choices
+        # as the renderer. Only the object ownership in the link graph changes.
+        set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_include_directories(${target} PRIVATE "$<TARGET_PROPERTY:bbgpu,INCLUDE_DIRECTORIES>")
+        target_compile_definitions(${target} PRIVATE "$<TARGET_PROPERTY:bbgpu,COMPILE_DEFINITIONS>")
+        target_compile_options(${target} PRIVATE "$<TARGET_PROPERTY:bbgpu,COMPILE_OPTIONS>")
+        target_link_libraries(${target} PRIVATE "$<TARGET_PROPERTY:bbgpu,LINK_LIBRARIES>")
+        # These objects consume no generated runtime host shaders. bbgpu keeps
+        # its own host shader dependencies for the actual renderer sources.
+        target_sources(bbgpu PRIVATE $<TARGET_OBJECTS:${target}>)
+    endfunction()
+    bb_renderer_object_target(bb-gpu-gcn-compiler ${BB_GPU_COMPILER_KERNEL})
+    bb_renderer_object_target(bb-gpu-typed-wire "${BB_GPU_TYPED_WIRE}")
+    # Share PSO inputs without pulling in the runtime pipeline cache objects.
+    bb_renderer_object_target(bb-gpu-pso-inputs "${BB_GPU_SHADER_NAME}"
+        shadps4/video_core/renderer_metal/mtl_pipeline_wire.cpp)
 endif()
 
 # Explicit source targets, never an import of a historical compile/link plan.
@@ -765,6 +800,7 @@ if (APPLE)
     # device only (see mtl-pipeline-test).
     add_executable(mtl-geometry-test EXCLUDE_FROM_ALL ../tests/test_mtl_geometry.mm
         shadps4/video_core/renderer_metal/mtl_geometry.mm
+        shadps4/video_core/renderer_metal/mtl_geometry_passthrough.mm
         shadps4/video_core/renderer_metal/mtl_pso_cache.mm
         shadps4/video_core/renderer_metal/mtl_tessellation.mm
         shadps4/video_core/renderer_metal/mtl_render_list.mm
@@ -781,6 +817,7 @@ if (APPLE)
         shadps4/common/thread.cpp)
     set_source_files_properties(../tests/test_mtl_geometry.mm
         shadps4/video_core/renderer_metal/mtl_geometry.mm
+        shadps4/video_core/renderer_metal/mtl_geometry_passthrough.mm
         shadps4/video_core/renderer_metal/mtl_pso_cache.mm
         shadps4/video_core/renderer_metal/mtl_tessellation.mm
         shadps4/video_core/renderer_metal/mtl_render_list.mm

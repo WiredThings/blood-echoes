@@ -111,12 +111,28 @@ final class LauncherRuntimeTests: XCTestCase {
             try file(path, bytes: macho(kind))
         }
         XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false).level, .ok)
+        let checkedCapabilities = LauncherRuntime.load(from: root)
+        let declaration = root.appendingPathComponent("NATIVE-METAL.json")
+        let declarationBytes = try Data(contentsOf: declaration)
+        try FileManager.default.removeItem(at: declaration)
+        XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false,
+                                            capabilities: checkedCapabilities).level, .ok,
+                       "The same engine state check uses the capabilities it just read.")
+        XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false).level, .error)
+        try declarationBytes.write(to: declaration)
         XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "vulkan", rosettaAvailable: false).level, .error)
         try file("NATIVE-METAL.json", bytes: Data(#"{"schema":1,"game_runtime":"arm64","cpu_backends":["fex","bbcpu"]}"#.utf8))
         XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false, cpuBackend: .bbcpu).level, .error)
         try file("bin/bbcpu-fixture", bytes: macho(2))
         try file("BBCPU-COMPONENT.json", bytes: Data(#"{"schema":1,"development_only":true,"backend":"bbcpu","cpu":{"path":"bin/bbcpu-fixture"}}"#.utf8))
         XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false, cpuBackend: .bbcpu).level, .ok)
+        try file("BBCPU-COMPONENT.json", bytes: Data(#"{"schema":2,"development_only":true,"backend":"bbcpu","cpu":{"path":"bin/bbcpu-fixture"},"producer_root":"bbcpu-producer"}"#.utf8))
+        XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false, cpuBackend: .bbcpu).level, .ok)
+        for schema in [0, 3, -1] {
+            try file("BBCPU-COMPONENT.json", bytes: Data("{\"schema\":\(schema),\"development_only\":true,\"backend\":\"bbcpu\",\"cpu\":{\"path\":\"bin/bbcpu-fixture\"}}".utf8))
+            XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false, cpuBackend: .bbcpu).level, .error)
+        }
+        try file("BBCPU-COMPONENT.json", bytes: Data(#"{"schema":2,"development_only":true,"backend":"bbcpu","cpu":{"path":"bin/bbcpu-fixture"}}"#.utf8))
         try file("bin/bbcpu-fixture", bytes: macho(2, cpu: 0x01000007))
         XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false, cpuBackend: .bbcpu).level, .error)
         try file("BBCPU-COMPONENT.json", bytes: Data(#"{"schema":1,"development_only":true,"backend":"bbcpu","cpu":{"path":"../outside"}}"#.utf8))
@@ -124,6 +140,8 @@ final class LauncherRuntimeTests: XCTestCase {
         try file("NATIVE-METAL.json", bytes: Data(#"{"schema":1,"game_runtime":"fex-arm64"}"#.utf8))
         try file("bin/gpu-metal-arm64/bb-gpu", bytes: macho(2, cpu: 0x01000007))
         XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false).level, .error)
+        XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false,
+                                            capabilities: checkedCapabilities).level, .error)
         try file("NATIVE-METAL.json", bytes: Data("{\"schema\":1}".utf8))
         XCTAssertEqual(checkOptimizedEngine(root, packaged: true, renderer: "metal", rosettaAvailable: false).level, .error)
     }

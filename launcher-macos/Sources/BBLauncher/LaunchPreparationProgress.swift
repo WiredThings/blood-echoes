@@ -28,6 +28,7 @@ struct LaunchPreparationProgress: Equatable {
     private static let phases: [String: (Int, Int, String)] = [
         "archive-policy": (2, 5, "Checking preparation cache…"),
         "local-libraries": (5, 15, "Preparing Metal libraries…"),
+        "new-local-libraries": (5, 15, "Preparing Metal libraries…"),
         "fixed-helpers": (15, 20, "Preparing shared pipelines…"),
         "game-preparation": (20, 93, "Preparing game pipelines…"),
         "source-view": (20, 45, "Preparing game resources…"),
@@ -38,6 +39,9 @@ struct LaunchPreparationProgress: Equatable {
         "geometry-inputs": (84, 86, "Preparing game shaders…"),
         "static-variant-inputs": (85, 86, "Preparing game shaders…"),
         "complete-pso": (86, 93, "Preparing game pipelines…"),
+        "new-pso-keys": (86, 93, "Preparing game pipelines…"),
+        "record-pso-keys": (86, 93, "Preparing game shaders…"),
+        "repair-pso-keys": (86, 93, "Preparing game pipelines…"),
         "local-finalize": (93, 98, "Saving preparation results…"),
     ]
 

@@ -1,0 +1,20 @@
+{
+  "commit": "f43bf313603a0760daec1b025ff445aade5faf48",
+  "files": {
+    "compilation_domains.py": "f777c55f6cc58405d42743574bc4b6bfcf0a6de4f64cf5a5d0f6b4d05e8584e9",
+    "decode_shader_cache.py": "28fb8ed74afaeb1adffe466da9a7a92247bea7382f011645988242e0292117d5",
+    "game_pso_admission.py": "899ff696600127b6e5c6823f95bcea7026c11e9801e6b7e9f3e607dbb174c2a6",
+    "game_pso_owned_audit.py": "5362e76ced0ce5f1b865f2a141f328b96f15f4c452fc0eaa909f1583c03999d5",
+    "game_pso_progress_identity.py": "de4d4ddd075d4d1076a13e0f0712290f5dfe819d4495cf190258bb821e858ed7",
+    "game_pso_queue.py": "d6f8f2212114c7f423e1edeac726e8cabd51ceea66504f094a81485d9c5898c1",
+    "incremental_file_hashes.py": "416956b211da40f7d831b39ff5488dc97a2192f619586e0165a45a9ef84dff9c",
+    "launcher_game_catalog.py": "1d4de06aff3be501d798c1ff3524ad10616597d814eb0b0bfc7df821b25d2445",
+    "local_metal_builder.py": "03eb029ff17c311a35e185b4658a8caa03318fd3553e8a1478358c95b299b679",
+    "prepare_game_psos.py": "3bd2015900fe79c2b4375ae9e82dfea836cf604158e164a03b727890a4474932",
+    "pso_startup_schedule.py": "3999529ac20eb625969b12bfdbd7b2d52a3e7bb6ac5298550bc5d95e13432430",
+    "recipe_preparation_schedule.py": "d87cfb34e29573a627e730a62b027f075773d3b332b1f25076c71f73a223751e",
+    "resource_parse_products.py": "ced894add21d6d9d8ad6ee2d52b49705322f40325f663a2b837760aae0570212",
+    "startup_change_journal.py": "ee60e2c1a8f403093d1d2dc3cb0a15bbd088175718e6f8bc1cc7de2be7acce4b"
+  },
+  "role": "frozen-original-recipe-protocol-history"
+}

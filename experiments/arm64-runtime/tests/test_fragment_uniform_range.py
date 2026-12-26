@@ -5,14 +5,15 @@ P=Path(__file__).resolve().parents[1];sys.path.insert(0,str(P/'tools'))
 from qa_build_guard import require_no_games
 ap=argparse.ArgumentParser();ap.add_argument('--cache',type=Path);ap.add_argument('--pixels',action='store_true');a=ap.parse_args();require_no_games()
 h=P/'vendor/metal_api/shadps4/video_core/renderer_metal/mtl_fragment_uniforms.h';source=h.read_text()
+baseline=(P/'tests/fixtures/fragment_uniforms_before_literal.h').read_text()
 current="""            // Match the same anchored expression directly against the original suffix.
             // Avoid a full suffix allocation/copy for every read; no match flags change.
             std::match_results<std::string::const_iterator> match;
             if(!std::regex_search(code.cbegin()+j->position(),code.cend(),match,access)) {valid=false;break;}"""
 legacy="""            const std::string tail=code.substr(j->position());std::smatch match;
             if(!std::regex_search(tail,match,access)) {valid=false;break;}"""
-assert source.count(current)==1
-reference=source.replace(current,legacy).replace('namespace Metal {','namespace LegacyMetal {')
+assert baseline.count(current)==1
+reference=baseline.replace(current,legacy).replace('namespace Metal {','namespace LegacyMetal {')
 e=P/'evidence'/('fragment-uniform-range-controls-'+str(time.time_ns()));e.mkdir();(e/'reference.h').write_text(reference)
 exe=e/'range-test';subprocess.run(['/usr/bin/clang++','-std=c++20','-O2','-arch','arm64','-UNDEBUG','-I'+str(h.parent),'-I'+str(e),str(P/'tests/test_fragment_uniform_range.cpp'),'-o',str(exe)],check=True)
 files=[]

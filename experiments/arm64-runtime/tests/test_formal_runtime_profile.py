@@ -43,10 +43,37 @@ class Formal(unittest.TestCase):
   self.base=self.data/'gpu-cache/metal1';self.base.mkdir(parents=True);(self.base/'old-cache').write_bytes(b'keep old cache')
   self.env=dict(BB_CONFIG=str(self.data/'bbport.ini'),BB_DATA_DIR=str(self.data),BB_GAME_DIR=str(self.game),BB_GPU_USER_DIR=str(self.base),BB_GPU_PROCESS=str(self.stage/'bin/Bloodborne Metal.app/Contents/MacOS/bb-gpu'),BB_RENDERER='metal',BB_ARM_LAUNCHER_COMPAT='1',BB_ONLINE='0',BB_ARM_SESSION_NONCE='1'*32,BB_ARM_RESTART_NONCE='2'*32)
   self.args=[str(self.data/'out/boot-linked.bin'),'--content-profile',str(self.data/'out/content.bin'),'--patches',str(self.data/'out/patches.bin'),'--app0',str(self.game),'--user',str(self.user)]
- def tearDown(self):self.temp.cleanup()
+ def tearDown(self):
+  for parent,dirs,files in os.walk(self.root,followlinks=False):Path(parent).chmod(0o700)
+  self.temp.cleanup()
  def write_manifests(self):
   (self.stage/'NATIVE-METAL.json').write_text(json.dumps(self.native));(self.stage/'ARM64-LOCAL-PREPARATION.json').write_text(json.dumps(self.manifest))
  def scope(self):return profile.derive(self.stage,self.args,self.env)
+ def persistent_view(self):
+  generation=self.data/profile.WORK/'mod-views-v1/generations'/('a'*64+'-authored')
+  generation.mkdir(parents=True,mode=0o700)
+  for p in(generation.parent.parent,generation.parent,generation):p.chmod(0o700)
+  view=generation/'mod-game-authored';view.mkdir(mode=0o700);(view/'assets').symlink_to(self.game,target_is_directory=True);view.chmod(0o500)
+  self.args[self.args.index('--app0')+1]=str(view)
+  return view
+ def test_persistent_original_Mod_view_is_accepted_by_runtime_and_metadata_scopes(self):
+  view=self.persistent_view();scope=self.scope();self.assertEqual(scope.app0,view)
+  out=self.data/'out/runtime-sessions'/self.env['BB_ARM_SESSION_NONCE']/'.arm-module-info.bin';out.parent.mkdir(parents=True)
+  actual=profile.metadata_inputs(profile.bundle(self.stage),self.args[0],view,out,self.env)
+  self.assertEqual(actual.game,view);self.assertEqual((self.user/'keep').read_bytes(),b'author progress never read by preparation')
+ def test_persistent_Mod_view_must_stay_sealed_and_within_exact_private_role(self):
+  view=self.persistent_view();view.chmod(0o700)
+  with self.assertRaisesRegex(ValueError,'sealed persistent'):self.scope()
+  view.chmod(0o500);view.parent.chmod(0o755)
+  with self.assertRaisesRegex(ValueError,'private persistent'):self.scope()
+  view.parent.chmod(0o700);view.parent.rename(view.parent.with_name('unregistered-generation'))
+  wrong=view.parent.with_name('unregistered-generation')/view.name;self.args[self.args.index('--app0')+1]=str(wrong)
+  with self.assertRaisesRegex(ValueError,'app0 role mismatch'):self.scope()
+ def test_persistent_Mod_view_rejects_links_and_a_different_data_root(self):
+  view=self.persistent_view();alias=view.parent/'mod-game-alias';alias.symlink_to(view,target_is_directory=True)
+  self.args[self.args.index('--app0')+1]=str(alias)
+  with self.assertRaisesRegex(ValueError,'canonical'):self.scope()
+  with self.assertRaisesRegex(ValueError,'app0 role mismatch'):profile.original_app0(self.root/'other-data',self.game,view)
  def test_eight_actual_roles_select_original_data_and_additive_namespace(self):
   original=copy.deepcopy(self.env);scope=self.scope();env=scope.environment(self.env)
   self.assertEqual(scope.work_root,self.data/'arm64-runtime-work');self.assertEqual(scope.gpu_root,self.base/'arm64-native-v1')
@@ -54,6 +81,28 @@ class Formal(unittest.TestCase):
   self.assertFalse((scope.work_root/'state').exists());self.assertEqual(self.env,original)
   self.assertEqual(scope.cpu(self.stage/'bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal'),self.stage/'bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal')
   self.assertEqual((self.base/'old-cache').read_bytes(),b'keep old cache');self.assertEqual(list(self.user.iterdir()),[self.user/'keep'])
+ def test_normal_compilation_domains_bind_actual_frozen_code_and_layout(self):
+  from compilation_domains import NATIVE_DOMAINS_KIND
+  from game_pso_progress_identity import layout_abi_identity
+  layout=dict(pointer_bytes=8,little_endian=True,profile_fields=['actual'])
+  path=self.stage/'native-runtime-inputs/layout.json';path.parent.mkdir();path.write_text(json.dumps(layout))
+  roles=dict(library='bin/gpu-metal-arm64/libbbgpu.dylib',worker='bin/game-pso-preparer',module_consumer='bin/game-module-preparer')
+  component={**roles,**{key+'_sha256':self.native['frozen_runtime'][role]for key,role in roles.items()},'layout':'native-runtime-inputs/layout.json','layout_sha256':stage_tool.sha(path)}
+  domains=dict(schema=1,kind=NATIVE_DOMAINS_KIND,pipeline='1'*64,module='2'*64,source_witness_sha256='3'*64,serialization_abi=layout_abi_identity(layout),**{key+'_sha256':component[key+'_sha256']for key in roles})
+  component['native_compilation_domains']=domains
+  target=self.stage/'GAME-PSO-COMPONENT.json'
+  def publish(value):target.write_text(json.dumps(value))
+  publish(component);self.assertEqual(self.scope().compilation_domains(),domains)
+  for change in ({'library_sha256':'f'*64},{'worker_sha256':'f'*64},{'module_consumer_sha256':'f'*64},{'serialization_abi':'f'*64}):
+   changed=copy.deepcopy(component);changed['native_compilation_domains'].update(change);publish(changed)
+   with self.subTest(change=change),self.assertRaises(ValueError):self.scope().compilation_domains()
+  for change in ({'library':'bin/gpu-metal/libbbgpu.dylib'},{'layout_sha256':'f'*64}):
+   publish(dict(component,**change))
+   with self.subTest(change=change),self.assertRaises(ValueError):self.scope().compilation_domains()
+  publish(component);path.write_text(json.dumps(dict(layout,changed_ABI=True)))
+  with self.assertRaises(ValueError):self.scope().compilation_domains()
+  component.pop('native_compilation_domains');publish(component)
+  self.assertIsNone(self.scope().compilation_domains())
  def test_info_or_production_boolean_cannot_substitute_for_formal_closure(self):
   self.native['production']=False;self.write_manifests()
   with self.assertRaises(ValueError):self.scope()
@@ -121,6 +170,22 @@ class Formal(unittest.TestCase):
    check_env(kwargs['env']);return subprocess.CompletedProcess([],0,('GAME_MODULE_CAPABILITY '+json.dumps(dict(schema=1,cpu_only=True,automatic_input_root=modules.ROOT_POLICY,requires_nonce_and_cohort=True,diagnostic_only=False,packet_schema=1))) .encode())
   modules._capability(dict(module_consumer=self.stage/'bin/game-module-preparer'),scope.gpu_root,runner=module,runtime_profile=scope)
   self.assertEqual(len(seen),3);self.assertTrue(all(not p.exists()for p in seen))
+ def test_detached_module_scalar_must_attest_the_exact_packaged_linkage(self):
+  from gpu_candidate_identity import MODULE_STATIC_LINKAGE
+  self.native['module_worker_linkage']=MODULE_STATIC_LINKAGE;self.write_manifests()
+  scope=self.scope();target=self.stage/'bin/game-module-preparer'
+  declaration=dict(module_worker_linkage=MODULE_STATIC_LINKAGE,module_consumer=target)
+  shape=dict(schema=1,cpu_only=True,automatic_input_root=modules.ROOT_POLICY,
+             requires_nonce_and_cohort=True,diagnostic_only=False,packet_schema=1,companion_contract_schema=1)
+  def invoke(payload,declared=declaration):
+   def worker(argv,**kw):
+    self.assertEqual(argv,[str(target),'--capability'])
+    return subprocess.CompletedProcess(argv,0,('GAME_MODULE_CAPABILITY '+json.dumps(payload)+'\n').encode())
+   return modules._capability(declared,scope.gpu_root,runner=worker,require_companion=True,runtime_profile=scope)
+  self.assertEqual(invoke(dict(shape,module_worker_linkage=MODULE_STATIC_LINKAGE))['module_worker_linkage'],MODULE_STATIC_LINKAGE)
+  with self.assertRaises(ValueError):invoke(shape)
+  with self.assertRaises(ValueError):invoke(dict(shape,module_worker_linkage=MODULE_STATIC_LINKAGE),dict(module_consumer=target))
+  with self.assertRaises(ValueError):scope.compilation_domains()
  def test_normal_module_worker_retains_actual_gpu_base_before_spawn(self):
   scope=self.scope();case=scope.work_root/'module';case.mkdir();packet=case/'packet';packet.write_text('{}');seen=[]
   def stop(*args,**kwargs):seen.append(kwargs['env']);raise StopBeforeSpawn()

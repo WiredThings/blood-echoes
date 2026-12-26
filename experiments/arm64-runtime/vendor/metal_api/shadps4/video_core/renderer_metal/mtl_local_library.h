@@ -129,9 +129,14 @@ inline id<MTLLibrary> BuildInner(id<MTLDevice> device, NSString* source,
         const char* build=std::getenv("BB_MTL_LOCAL_AOT_BUILD_ID");
         if(build&&LocalAot::Hex(build)) {
             const auto artifacts=folder/"artifacts"/build;
-            if(LocalAot::Directory(folder,false)&&LocalAot::Directory(artifacts,false)) {
-                auto receipt=LocalAot::Json(artifacts/(key+".json"));
-                auto blob=LocalAot::Read(artifacts/(key+".metallib"),LocalAot::MaxLibrary);
+            if(LocalAot::Directory(folder,false)) {
+              for(int storage=0;storage<2;++storage) {
+                auto packed=storage==0?LibraryContainer::Lookup(folder,cohort,build,key):LibraryContainer::Pair{};
+                if(storage==0&&!packed)continue;
+                if(storage==1&&!LocalAot::Directory(artifacts,false))continue;
+                id object=packed?[NSJSONSerialization JSONObjectWithData:packed.receipt options:0 error:nil]:nil;
+                NSDictionary* receipt=packed?([object isKindOfClass:[NSDictionary class]]?object:nil):LocalAot::Json(artifacts/(key+".json"));
+                auto blob=packed?packed.library:LocalAot::Read(artifacts/(key+".metallib"),LocalAot::MaxLibrary);
                 const auto library_sha=blob?LocalAot::Sha(blob.bytes,blob.length):std::string{};
                 if(receipt&&blob&&accepts(receipt)&&LocalAot::String(receipt,@"build_id",build)&&
                    LocalAot::Integer(receipt,@"library_bytes",blob.length)&&
@@ -148,6 +153,7 @@ inline id<MTLLibrary> BuildInner(id<MTLDevice> device, NSString* source,
                         return library;
                     }
                 }
+              }
             }
         }
     }

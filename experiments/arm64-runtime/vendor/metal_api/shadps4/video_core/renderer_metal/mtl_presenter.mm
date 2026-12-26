@@ -53,10 +53,6 @@ void DumpPresented(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLTexture>
     BbQaPresentDump::Write(device,queue,texture,dir,index,flip_vertical);
 }
 
-/// The pixel format of the frame textures and of the layer. No HDR, so the post process pass
-/// writes the gamma encoded SDR image.
-constexpr MTLPixelFormat FramePixelFormat = MTLPixelFormatBGRA8Unorm;
-
 /// What the present pass draws with: fs_tri's vertex shader (H::FS_TRI_VERT) and this fragment
 /// shader. The frame texture holds the image upside down (fs_tri maps uv.y = 0 to the bottom of
 /// the clip space, which is the bottom row of a Metal render target, while the video-out image's
@@ -220,7 +216,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     Device::Impl& dev = device->GetImpl();
     impl->layer = (__bridge CAMetalLayer*)info.render_surface;
     impl->layer.device = dev.device;
-    impl->layer.pixelFormat = FramePixelFormat;
+    impl->layer.pixelFormat = PresentationPixelFormat;
     impl->layer.framebufferOnly = YES;
     impl->layer.maximumDrawableCount = 3; // as MoltenVK's swapchain
     // The present mode as on the Vulkan path (Swapchain::FindPresentMode, BB_PRESENT_MODE,
@@ -258,7 +254,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     id<MTLFunction> vertex = kernels.Function(H::FS_TRI_VERT, nullptr, 0,&vertex_origin);
     NSError* error = nil;
     {
-        impl->post_process_pipeline = kernels.PostProcessPipeline(FramePixelFormat,&error,
+        impl->post_process_pipeline = kernels.PostProcessPipeline(PresentationPixelFormat,&error,
                                                                   vertex,&vertex_origin);
         ASSERT_MSG(impl->post_process_pipeline, "Post process pipeline failed: {}",
                    ErrorText(error));
@@ -272,7 +268,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
         descriptor.label = @"Present";
         descriptor.vertexFunction = vertex;
         descriptor.fragmentFunction = [library newFunctionWithName:@"present_main"];
-        descriptor.colorAttachments[0].pixelFormat = FramePixelFormat;
+        descriptor.colorAttachments[0].pixelFormat = PresentationPixelFormat;
         BbMetalPhase::Call bb_metal_call_274{BbMetalPhase::Kind::Render}; impl->present_pipeline = [dev.device newRenderPipelineStateWithDescriptor:descriptor
                                                                             error:&error]; bb_metal_call_274.Finish(bool(impl->present_pipeline));
         ASSERT_MSG(impl->present_pipeline, "Present pipeline failed: {}", ErrorText(error));
@@ -457,7 +453,7 @@ VideoCore::PresentFrame* Presenter::PrepareFrame(
                     scheduler->DeferOperation([old = texture] { (void)old; });
                 }
                 MTLTextureDescriptor* descriptor =
-                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:FramePixelFormat
+                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:PresentationPixelFormat
                                                                        width:width
                                                                       height:height
                                                                    mipmapped:NO];
@@ -722,7 +718,5 @@ void Presenter::Present(VideoCore::PresentFrame* present_frame, bool is_reusing_
         DebugState.IncFlipFrameNum();
     }
 }
-
-u32 PresentationFrameFormat() noexcept { return static_cast<u32>(FramePixelFormat); }
 
 } // namespace Metal

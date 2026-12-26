@@ -197,7 +197,7 @@ def build_from_plan(plan_path):
  load_canonical_layout(Path(metadata['layout']),Path(metadata['source_root']),metadata['layout_sha256'])
  component=dict(schema=1,kind='blood-echoes-game-pso-component',production=False,enabled=True,
      layout=metadata['layout'],layout_sha256=metadata['layout_sha256'],source_root=metadata['source_root'],
-     coherent_renderer=True,diagnostic_only=False,automatic_capture_schema=1,
+     coherent_renderer=True,diagnostic_only=False,automatic_capture_schema=1,metal_library_container_schema=1,
      coherent_source_identity=result['source_identity'],coherent_build_result_sha256=sha(result_path),
      prepared_dependencies_reused=True,clean_checkout_build_proven=False)
  for field in('library','worker','module_consumer'):

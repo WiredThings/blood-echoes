@@ -1,6 +1,9 @@
 from pathlib import Path
+from types import SimpleNamespace
 import hashlib,json,os,tempfile,unittest
 import prepare_game_psos as p
+from game_pso_component import pso_linkage
+from gpu_candidate_identity import PSO_STATIC_LINKAGE
 UUID='0B1C9362-130B-3D13-88A4-8E5883E91AC8'
 class Controls(unittest.TestCase):
  def setUp(self):
@@ -46,5 +49,24 @@ class Controls(unittest.TestCase):
    with self.assertRaisesRegex(p.Refused,'load edge'):self.parsed([line])
  def test_oversized_record_refused(self):
   with self.assertRaisesRegex(p.Refused,'bounded dyld'):p.dyld_gpu_image('dyld[123]: /'+('x'*p.MAX_LINE),123)
+ def test_detached_worker_does_not_read_renderer(self):
+  self.identity['pso_worker_linkage']=PSO_STATIC_LINKAGE
+  admission=p.LoadedGpuAdmission()
+  self.assertEqual(admission.verify(set(),self.identity)['renderer_images'],0)
+  self.assertEqual(admission.stats['full_hashes'],0)
+  with self.assertRaisesRegex(p.Refused,'detached PSO worker loaded a renderer'):
+   admission.verify({str(self.lib)},self.identity)
+ def test_detached_worker_requires_matching_declaration_and_witness(self):
+  native=dict(pso_worker_linkage=PSO_STATIC_LINKAGE)
+  profile=SimpleNamespace(bundle=SimpleNamespace(native=native))
+  self.assertIsNone(pso_linkage({},None))
+  with self.assertRaisesRegex(ValueError,'differs'):
+   pso_linkage({},profile)
+  with self.assertRaisesRegex(ValueError,'requires a normal compiler witness'):
+   pso_linkage(native,profile)
+  for malformed in (None,True,'future',{}):
+   with self.subTest(malformed=malformed),self.assertRaisesRegex(ValueError,'unknown PSO worker linkage'):
+    pso_linkage(dict(pso_worker_linkage=malformed),profile)
+  self.assertEqual(pso_linkage(dict(native,native_compilation_domains={}),profile),PSO_STATIC_LINKAGE)
 
 if __name__=='__main__':unittest.main()

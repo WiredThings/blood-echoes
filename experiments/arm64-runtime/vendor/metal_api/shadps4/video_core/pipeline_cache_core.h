@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <shared_mutex>
 #include <string>
@@ -157,10 +158,6 @@ public:
     std::optional<PreparedShader> PrepareOwnedShader(
         std::shared_ptr<const Shader::CompileSnapshot> inputs, Shader::CompileContext& context);
 
-    bool LoadComputePipeline(Serialization::Archive& ar);
-    bool LoadGraphicsPipeline(Serialization::Archive& ar);
-    bool LoadPipelineStage(Serialization::Archive& ar, size_t stage);
-
     /// `indirect`: the draw's arguments are in memory (bbport: never skipped while compiling).
     const PipelineBase* GetGraphicsPipeline(const DrawIndirectParams params = {},
                                             const Vulkan::PreparedDraw* prepared = nullptr,
@@ -259,6 +256,25 @@ protected:
 private:
     friend struct PipelineCacheCoreTestAccess; // deterministic no-GPU resource-table regressions
     std::string cache_tag;
+
+    struct WarmStage {
+        const Program* program;
+        size_t permutation;
+        ShaderModuleHandle module;
+    };
+    struct WarmStages {
+        std::unordered_map<u64, WarmStage> by_hash;
+        size_t meta_reads{}, reuses{};
+        size_t binary_reads{}, shader_factory_calls{}, shaders_created{};
+        size_t pipeline_factory_calls{}, pipelines_created{};
+        std::chrono::steady_clock::duration meta_io{}, binary_io{}, shader_factory{},
+            pipeline_factory{};
+    };
+    bool LoadComputePipeline(Serialization::Archive& ar, WarmStages& stages);
+    bool LoadGraphicsPipeline(Serialization::Archive& ar, WarmStages& stages);
+    bool LoadWarmStage(u64 hash, size_t stage, WarmStages& stages);
+    std::optional<WarmStage> LoadPipelineStage(Serialization::Archive& ar, size_t stage,
+                                               WarmStages& stages);
 
     bool RefreshGraphicsKey(PipelineSelection& sel);
     bool RefreshGraphicsStages(PipelineSelection& sel);

@@ -6,7 +6,7 @@ from test_game_shader_catalog import shader,binder,wrap,sfo
 from test_pipeline_input_completion import fixture,layout
 from game_shader_catalog import game_identity
 from game_pso_candidates import cache_records
-from game_module_inputs import source_code,freeze_module
+from game_module_inputs import source_code,freeze_module,module_constraints
 from freeze_game_modules import freeze_batch
 
 class ModuleInputs(unittest.TestCase):
@@ -41,6 +41,16 @@ class ModuleInputs(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'relative package'):self.source(catalog=c,evidence=e)
  def test_frozen_input_forwards_only_owned_code_spec_flat_walker(self):
   p=self.freeze();self.assertEqual(p['code']['bytes'],16);self.assertEqual(p['flat_dwords'],16);self.assertEqual(p['source_metadata']['opaque_Info_bytes_forwarded'],0);self.assertFalse(p['native_info_srt_allowed']);self.assertFalse(p['program_base']['known']);self.assertEqual(p['program_base']['required_gate'],'reject-offset-by-program-base');self.assertEqual((self.p/'output/code.bin').read_bytes(),self.raw[:16]);self.assertEqual(p['profile']['bytes'],24)
+ def test_tessellation_requires_exact_stage_pair_and_keeps_other_dependencies(self):
+  base=dict(stage='hull',logical_stage='tessellation_control',session_pointer_in_geometry_runtime=False,fetch=None,motion_vertex_cache_load_rejected=False,flattened_words=16,srt_declared_flattened_words=16,walker_bytes=0)
+  self.assertEqual(module_constraints(base),[])
+  self.assertEqual(module_constraints(dict(base,stage='vertex',logical_stage='tessellation_eval')),[])
+  for hw,sw in [('compute','tessellation_control'),('hull','tessellation_eval'),('vertex','unknown')]:
+   self.assertIn('tessellation-runtime-constants-not-captured',module_constraints(dict(base,stage=hw,logical_stage=sw)))
+  self.assertIn('flat-SRT-length-mismatch',module_constraints(dict(base,flattened_words=15)))
+  self.assertIn('fetch-register-reads-not-captured',module_constraints(dict(base,fetch={})))
+  self.assertIn('not-current-portable-walker-data',module_constraints(dict(base,walker_bytes=1)))
+  self.assertIn('session-motion-addresses-not-captured',module_constraints(dict(base,motion_vertex_cache_load_rejected=True)))
  def test_existing_output_not_overwritten(self):
   out=self.p/'output';out.mkdir();(out/'keep').write_text('keep')
   with self.assertRaisesRegex(ValueError,'new private'):self.freeze(output=out)

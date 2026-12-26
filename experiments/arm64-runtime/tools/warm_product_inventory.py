@@ -1,7 +1,7 @@
 """Bounded disk metadata for large warm-start proofs, never artifact authority."""
 from pathlib import Path
 from contextlib import contextmanager
-import json,os,sqlite3,stat,tempfile
+import fcntl,json,os,secrets,sqlite3,stat,tempfile
 from urllib.parse import quote
 from launcher_game_catalog import directory,file_sha
 
@@ -51,10 +51,25 @@ class Writer:
         pin=plain(self.path,MAX_INDEX_BYTES);digest,size=file_sha(self.path,self.check)
         if plain(self.path,MAX_INDEX_BYTES)!=pin:raise ValueError('warm index changed while registering')
         final=self.root/(digest+'.sqlite')
-        try:os.link(self.path,final)
-        except FileExistsError:
-            previous=plain(final,MAX_INDEX_BYTES)
-            if file_sha(final,self.check)!=(digest,size)or plain(final,MAX_INDEX_BYTES)!=previous:raise ValueError('existing warm index changed')
+        # Serialize publishers only; readers remain immutable and validate their
+        # full file pin. A damaged private content-addressed index must not make
+        # every later local recovery fail on the same existing filename.
+        fd=os.open(self.root/'.publish.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+        try:
+            info=os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode)or info.st_uid!=os.getuid()or info.st_nlink!=1 or info.st_mode&0o077:raise ValueError('private index publication lock')
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            try:os.link(self.path,final)
+            except FileExistsError:
+                previous=plain(final,MAX_INDEX_BYTES)
+                same=file_sha(final,self.check)==(digest,size)
+                if plain(final,MAX_INDEX_BYTES)!=previous:raise ValueError('existing warm index changed during publication')
+                if not same:
+                    retained=self.root/('retained-corrupt-'+digest+'-'+secrets.token_hex(16)+'.sqlite')
+                    os.rename(final,retained)
+                    if plain(retained,MAX_INDEX_BYTES)[:8]!=previous[:8]:raise ValueError('existing warm index replaced during retention')
+                    os.link(self.path,final)
+        finally:os.close(fd)
         self.path.unlink();self.path=None
         plain(final,MAX_INDEX_BYTES)
         return dict(storage='sqlite-v1',schema=1,path=str(final),sha256=digest,bytes=size,rows=self.count)
@@ -63,14 +78,19 @@ class Writer:
         if self.path is not None:
             self.path.unlink(missing_ok=True);self.path=None # This instance's unpublished scratch only.
 
+def selection(descriptor,context):
+    """Validate the saved format/location without opening unused row data."""
+    if set(descriptor)!={'storage','schema','path','sha256','bytes','rows'}or descriptor['storage']!='sqlite-v1'or type(descriptor['schema'])is not int or descriptor['schema']!=1:raise ValueError('warm index descriptor')
+    digest=descriptor['sha256'];path=Path(descriptor['path'])
+    import re
+    if not isinstance(digest,str)or not re.fullmatch('[0-9a-f]{64}',digest)or path.parent!=root(context)or path.name!=digest+'.sqlite':raise ValueError('warm index selected location')
+    if type(descriptor['rows'])is not int or not 1<=descriptor['rows']<=MAX_ROWS or type(descriptor['bytes'])is not int or not 0<descriptor['bytes']<=MAX_INDEX_BYTES:raise ValueError('warm index row/size bound')
+    return path,digest
+
 class Reader:
     def __init__(self,descriptor,context,check):
         self.connection=None
-        if set(descriptor)!={'storage','schema','path','sha256','bytes','rows'}or descriptor['storage']!='sqlite-v1'or type(descriptor['schema'])is not int or descriptor['schema']!=1:raise ValueError('warm index descriptor')
-        digest=descriptor['sha256'];path=Path(descriptor['path'])
-        import re
-        if not isinstance(digest,str)or not re.fullmatch('[0-9a-f]{64}',digest)or path.parent!=root(context)or path.name!=digest+'.sqlite':raise ValueError('warm index selected location')
-        if type(descriptor['rows'])is not int or not 1<=descriptor['rows']<=MAX_ROWS or type(descriptor['bytes'])is not int:raise ValueError('warm index row/size bound')
+        path,digest=selection(descriptor,context)
         before=plain(path,MAX_INDEX_BYTES)
         if file_sha(path,check)!=(digest,descriptor['bytes'])or plain(path,MAX_INDEX_BYTES)!=before:raise ValueError('warm index digest/identity')
         try:
@@ -88,11 +108,36 @@ class Reader:
         if row is None:return None
         if len(row[0])>65536:raise ValueError('warm index row budget')
         return json.loads(row[0])
+    def all_rows(self,check):
+        if plain(self.path,MAX_INDEX_BYTES)!=self.pin:raise ValueError('warm index changed while reading')
+        result={}
+        for index,(path,value) in enumerate(self.connection.execute('SELECT path, value FROM records')):
+            if index%256==0:check()
+            if len(value)>65536:raise ValueError('warm index row budget')
+            result[path]=json.loads(value)
+        if plain(self.path,MAX_INDEX_BYTES)!=self.pin:raise ValueError('warm index changed while reading')
+        return result
     def close(self):
         if self.connection is not None:self.connection.close();self.connection=None
 
+class LazyReader:
+    def __init__(self,descriptor,context,check):
+        selection(descriptor,context)
+        self.descriptor=descriptor;self.context=context;self.check=check;self.reader=None;self.lookups=0;self.full_checks=0
+    def get(self,path):
+        self.lookups+=1
+        return self._open().get(path)
+    def all_rows(self,check):
+        return self._open().all_rows(check)
+    def _open(self):
+        if self.reader is None:
+            self.full_checks+=1;self.reader=Reader(self.descriptor,self.context,self.check)
+        return self.reader
+    def close(self):
+        if self.reader is not None:self.reader.close();self.reader=None
+
 @contextmanager
-def rows(descriptor,context,check):
+def rows(descriptor,context,check,*,lazy=False):
     # Retain old small inline receipts unchanged. No migration can upgrade an
     # invalid old proof or grant a native cache import permission.
     if not isinstance(descriptor,dict):raise ValueError('warm proof row storage')
@@ -101,7 +146,7 @@ def rows(descriptor,context,check):
         yield descriptor;return
     reader=None
     try:
-        reader=Reader(descriptor,context,check)
+        reader=(LazyReader if lazy else Reader)(descriptor,context,check)
         yield reader
     except sqlite3.DatabaseError as error:
         raise ValueError('invalid warm index database')from error

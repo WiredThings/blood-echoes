@@ -460,7 +460,7 @@ int game_main(int argc,char** argv){
   setvbuf(stdout,nullptr,_IOLBF,0);setvbuf(stderr,nullptr,_IOLBF,0);
   install_faults();
   const auto& bundled=BbBundledRuntime::Actual();
-  check(!bundled||bundled->IsCpu(),"runtime executable is not an admitted CPU role");
+  check(!bundled||bundled->IsCpu()||(bundled->IsCpuPreparer()&&getenv("BB_CPU_EXPORT_ROOT")),"runtime executable is not an admitted CPU role");
 #ifdef BB_CPU_BACKEND_BBCPU
   check(!bundled||bundled->CpuBackend()=="bbcpu","bundled CPU role does not match compiled bbcpu backend");
 #else
@@ -672,7 +672,13 @@ int game_main(int argc,char** argv){
   std::string cpu_analysis_hash;
   if(cpu_export)try{
    const char* elf_path=getenv("BB_CPU_EXPORT_ELF");
-   check(!bundled&&elf_path&&private_path(elf_path)&&private_path(fs::path(cpu_export).parent_path()),"CPU export requires declared private preparation inputs");
+   check(elf_path,"CPU export requires original ELF");
+   if(bundled){
+    const auto data=fs::path(getenv("BB_DATA_DIR")),root=data/"bbcpu-preparation/effective",output=fs::path(cpu_export);
+    check(bundled->IsCpuPreparer()&&fs::path(elf_path)==data/"out/eboot.elf"&&output.parent_path()==root&&BbLauncherPaths::Nonce(output.filename().string()),"formal BBCPU export roles mismatch");
+    BbLauncherPaths::Role(root,true,true);BbLauncherPaths::Role(elf_path,false,true);
+    check(!fs::exists(output)&&!fs::exists(std::string(cpu_export)+"-analysis"),"formal BBCPU export must be fresh");
+   }else check(private_path(elf_path)&&private_path(fs::path(cpu_export).parent_path()),"CPU export requires declared private preparation inputs");
    BbCpuArtifact::File source(elf_path);BbCpuArtifact::Map original(source);auto layout=BbCpuImage::ReadLayout(original.Bytes(),b);
    cpu_analysis=std::string(cpu_export)+"-analysis";
    BbCpuImage::Export(cpu_analysis,b,layout,image.ptr,original.Bytes(),BbStaticCode::Hex(BbStaticCode::SourceHash(boot)),BbStaticCode::Hex(source.Hash()));
@@ -681,7 +687,13 @@ int game_main(int argc,char** argv){
   if(const char* library=getenv("BB_RECOMP_LIB");!cpu_export&&library&&*library){
    static_library=library;
    try{
-    static_candidate=BbCpuArtifact::Open(b,static_library,private_path);
+    auto artifact_path=[&](const fs::path&path){
+     if(!bundled)return private_path(path);
+     const auto products=fs::path(getenv("BB_DATA_DIR"))/"bbcpu-preparation/products";
+     BbLauncherPaths::Role(products,true,true);BbLauncherPaths::Role(path,fs::is_directory(path),true);
+     auto relative=path.lexically_relative(products);return !relative.empty()&&relative!="."&&*relative.begin()!="..";
+    };
+    static_candidate=BbCpuArtifact::Open(b,static_library,artifact_path);
    }catch(const std::exception& error){
     std::fprintf(stderr,"BBCPU STATIC rejected reason=%s fallback=bbcpu-own-translator; disk artifact preserved\n",error.what());
    }
@@ -736,7 +748,26 @@ int game_main(int argc,char** argv){
    s.code_files->Finalize(std::span(static_cast<const std::byte*>(image.ptr),size_t(b.size)));
    s.code_files->Report(runtime_work/"cpu-code-manifest.json");
    if(code_profile&&!fex_plan&&!fex_export){
-    fs::path captures=runtime_work;if(const char* selected=getenv("BB_FEX_CAPTURE_ROOT")){if(fex_paths){check(fex_directory&&fs::path(selected)==fex_directory,"FEX capture and execution generation differ");fex_paths->Directory(selected,"products",64);}else check(private_path(selected)&&!fs::is_symlink(selected),"FEX capture directory must stay private");captures=selected;}
+    fs::path captures=runtime_work;
+    const char* selected=getenv("BB_FEX_CAPTURE_ROOT");
+    if(const char* split=getenv("BB_FEX_CAPTURE_DIRECTORY_V2")){
+     check(fex_directory&&selected&&fs::path(selected)==fex_directory,"FEX capture and execution generation differ");
+     if(fex_paths)fex_paths->Capture(split,fex_directory);
+     else{
+      const fs::path generation=fex_directory;
+      const auto group=generation.parent_path();
+      const auto expected=group.parent_path()/"captures"/generation.filename();
+      check((group.filename()=="products"||group.filename()=="products-v2")&&
+       BbFexLauncher::Hex(generation.filename().string(),64)&&fs::path(split)==expected&&private_path(split)&&
+       fs::canonical(split)==fs::path(split)&&private_path(generation)&&fs::canonical(generation)==generation,"FEX capture directory must stay in its private generation role");
+     }
+     captures=split;
+    }else if(selected){
+     if(fex_paths){check(fex_directory&&fs::path(selected)==fex_directory,"FEX capture and execution generation differ");fex_paths->Directory(selected,"products",64);}
+     else check(private_path(selected)&&!fs::is_symlink(selected)&&fs::path(selected).parent_path().filename()!="products-v2",
+      "FEX legacy capture directory must stay private and separate from v2 products");
+     captures=selected;
+    }
     s.code_output=std::make_unique<CodeMapOutput>(captures/("cpu-code-"+std::to_string(getpid())+".map"));
     if(getenv("BB_FEX_CAPTURE_ROOT"))s.code_files->Report(captures/("cpu-code-"+std::to_string(getpid())+".json"));
    }
@@ -756,7 +787,13 @@ int game_main(int argc,char** argv){
   static_patch_stage("quicksave-binding");
   if(cpu_export)try{
    const char* elf_path=getenv("BB_CPU_EXPORT_ELF");
-   check(!bundled&&elf_path&&private_path(elf_path)&&private_path(fs::path(cpu_export).parent_path()),"CPU export requires declared private preparation inputs");
+   check(elf_path,"CPU export requires original ELF");
+   if(bundled){
+    const auto data=fs::path(getenv("BB_DATA_DIR")),root=data/"bbcpu-preparation/effective",output=fs::path(cpu_export);
+    check(bundled->IsCpuPreparer()&&fs::path(elf_path)==data/"out/eboot.elf"&&output.parent_path()==root&&BbLauncherPaths::Nonce(output.filename().string()),"formal BBCPU export roles mismatch");
+    BbLauncherPaths::Role(root,true,true);BbLauncherPaths::Role(elf_path,false,true);
+    check(!fs::exists(output),"formal BBCPU export must be fresh");
+   }else check(private_path(elf_path)&&private_path(fs::path(cpu_export).parent_path()),"CPU export requires declared private preparation inputs");
    BbCpuArtifact::File source(elf_path);BbCpuArtifact::Map original(source);auto layout=BbCpuImage::ReadLayout(original.Bytes(),b);
    const auto exported=BbCpuImage::Export(cpu_export,b,layout,image.ptr,original.Bytes(),BbStaticCode::Hex(BbStaticCode::SourceHash(boot)),BbStaticCode::Hex(source.Hash()),cpu_resume_sites,"runtime-hooks-installed-v1",elf_path,cpu_analysis_hash);
    fs::rename(cpu_analysis,fs::path(cpu_export)/"analysis");
@@ -846,12 +883,12 @@ int game_main(int argc,char** argv){
    auto usage=s.cpu->InspectStartupCodeCache();check(std::holds_alternative<AetherPS4::Fex::StartupCpuCacheInfo>(usage),"startup JIT metadata unavailable");
    const auto budget=std::get<AetherPS4::Fex::StartupCpuCacheInfo>(usage).current_jit_bytes;
    std::ofstream metadata(runtime_work/"cpu-cache-environment.json");
-   metadata<<"{\"schema\":1,\"veneer_layout\":\""<<s.veneers.LayoutName()<<"\",\"runtime_build\":\""<<BbStaticCode::Hex(key.runtime_build)<<"\",\"bridge_build\":\""<<BbStaticCode::Hex(BbCacheBuild::Bridge)<<"\",\"patched_code\":\""<<BbStaticCode::Hex(key.patched_code)<<"\",\"module_set\":\""<<BbStaticCode::Hex(key.module_set)<<"\",\"bridge_abi\":\""<<BbStaticCode::Hex(key.bridge_abi)<<"\",\"host_features\":\""<<BbStaticCode::Hex(key.host_features)<<"\",\"codegen_config\":\""<<BbStaticCode::Hex(key.codegen_config)<<"\",\"software_tso\":"<<(env.software_tso?"true":"false")<<",\"normal_jit\":"<<(env.normal_jit?"true":"false")<<",\"initial_jit_bytes\":"<<budget<<",\"key_sha256\":\""<<BbStaticCode::Hex(BbCpuCache::Key(key))<<"\"}\n";metadata.flush();check(bool(metadata),"cache environment report failed");
+   metadata<<"{\"schema\":1,\"capture_storage\":1,\"veneer_layout\":\""<<s.veneers.LayoutName()<<"\",\"runtime_build\":\""<<BbStaticCode::Hex(key.runtime_build)<<"\",\"bridge_build\":\""<<BbStaticCode::Hex(BbCacheBuild::Bridge)<<"\",\"patched_code\":\""<<BbStaticCode::Hex(key.patched_code)<<"\",\"module_set\":\""<<BbStaticCode::Hex(key.module_set)<<"\",\"bridge_abi\":\""<<BbStaticCode::Hex(key.bridge_abi)<<"\",\"host_features\":\""<<BbStaticCode::Hex(key.host_features)<<"\",\"codegen_config\":\""<<BbStaticCode::Hex(key.codegen_config)<<"\",\"software_tso\":"<<(env.software_tso?"true":"false")<<",\"normal_jit\":"<<(env.normal_jit?"true":"false")<<",\"initial_jit_bytes\":"<<budget<<",\"key_sha256\":\""<<BbStaticCode::Hex(BbCpuCache::Key(key))<<"\"}\n";metadata.flush();check(bool(metadata),"cache environment report failed");
    if(fex_export){
     metadata.close();fs::copy_file(runtime_work/"cpu-cache-environment.json",fs::path(fex_export)/"cpu-cache-environment.json");
     fs::copy_file(runtime_work/"cpu-code-manifest.json",fs::path(fex_export)/"cpu-code-manifest.json");finish_cpu_export(0);
    }
-   if(fex_paths&&fex_directory)fex_paths->Directory(fex_directory,"products",64);
+   if(fex_paths&&fex_directory)fex_paths->Product(fex_directory);
    // A producer must never write into another generation. Runtime reads still
    // verify the COMPLETE actual key in Decode/InstallPreparedDirectory; an old
    // selection must retain the original JIT fallback instead of exiting here.

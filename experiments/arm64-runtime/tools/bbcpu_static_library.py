@@ -6,7 +6,7 @@ here. The existing launcher supplies the effective input and selected tools.
 """
 from pathlib import Path
 import argparse, fcntl, hashlib, importlib.util, json, os
-import re,shlex, shutil, stat, struct, subprocess, tempfile, threading, time, uuid
+import re,shlex, shutil, stat, struct, subprocess, sys, tempfile, threading, time, uuid
 from local_metal_builder import canonical, child_directory, regular_bytes, tool_fingerprint
 from native_package_assets import Relocator, commands, loads, _system
 from bbcpu_compile_schedule import Memory as CompileMemory,run as compile_schedule,maximum_jobs
@@ -40,10 +40,36 @@ def write_json(path,value):
 def emit(event,**fields):print(json.dumps(dict(event=event,**fields)),flush=True)
 def safe_env():
  return {k:v for k,v in os.environ.items()if not k.startswith(('BB_','BBCPU_','DYLD_'))}
-def work_root(path):
+def formal_producer_scope(args):
+ """Admit only this frozen formal producer and its original data/product roles."""
+ code=getattr(args,'formal_code_root',None);data=getattr(args,'formal_data_root',None)
+ if code is None and data is None:return None
+ need(code is not None and data is not None,'complete formal producer scope required')
+ from launcher_runtime_profile import bundle,owned_dir,code_bytes
+ from fex_component import formal_bbcpu_roles
+ code=Path(code).absolute();admitted=bundle(code)
+ need(admitted is not None,'actual formal producer bundle required')
+ doc,roles=formal_bbcpu_roles(code,admitted.native,lambda name,want,limit:code_bytes(code/name,limit=limit,expected=want)[0])
+ need(Path(__file__).resolve(strict=True)==code/'bbcpu-producer'/doc['producer_entry'],'producer must execute its frozen formal bundle role')
+ data=owned_dir(data);snapshot(data/'bbport.ini')
+ need(Path(args.work).absolute()==data/'bbcpu-preparation/products','formal producer output role mismatch')
+ effective=Path(args.effective).absolute()
+ need(effective==effective.resolve(strict=True)and effective.parent==data/'bbcpu-preparation/effective'and len(effective.name)==32 and all(c in'0123456789abcdef'for c in effective.name),'formal effective input role mismatch')
+ need(args.tools==code/'bin/bbcpu-tools'and args.abi==code/doc['abi']['path'],'formal producer actual tool roles mismatch')
+ for name in('compiler','linker','sdk'):
+  need(getattr(args,name)==Path(doc['toolchain'][name]).resolve(strict=True),'formal producer toolchain selection mismatch')
+ need(args.include==[code/'bbcpu-headers'],'formal producer header root mismatch')
+ roots={Path(p).resolve(strict=True)for p in doc['toolchain']['dependency_roots']}|{(code/n).parent for n in doc['runtime_dependencies']}
+ need({Path(p).resolve(strict=True)for p in args.dependency_root}==roots,'formal producer dependency roots mismatch')
+ frozen={**roles,**doc['dependency_headers'],**{'bbcpu-producer/'+name:want for name,want in doc['producer_files'].items()}}
+ return data,(code,frozen)
+
+def work_root(path,formal_data=None):
  root=path.resolve(strict=True)
  need(path.absolute()==root and root.stat().st_uid==os.getuid()and not root.stat().st_mode&0o022,'owned canonical isolated CPU work root required')
- need(any(root.is_relative_to(p)and root!=p for p in(Path('/private/tmp'),Path('/Users/Shared/BloodEchoesDevelopment'))),'this development producer requires isolated scratch')
+ if formal_data is None:
+  need(any(root.is_relative_to(p)and root!=p for p in(Path('/private/tmp'),Path('/Users/Shared/BloodEchoesDevelopment'))),'this development producer requires isolated scratch')
+ else:need(root==formal_data/'bbcpu-preparation/products','formal producer work root mismatch')
  marker=root/'.bbcpu-local-v1'
  if not marker.exists():
   need(not any(root.iterdir()),'new CPU work root must be empty; existing caches are not adopted')
@@ -70,16 +96,168 @@ def rebind_identical_import_source(saved,current,source):
  updated=dict(saved,selected_inputs=current,pins=[before if r['path']==path else r for r in saved['pins']])
  return updated if unchanged(updated['pins'])else None
 
+def rebind_identical_effective_export(saved,current,effective,roles):
+ """Reuse an existing ready record after a byte-identical fresh export."""
+ selected=saved.get('selected_inputs',[])
+ pins=saved.get('pins',[])
+ if not selected or not pins:return None
+ try:
+  descriptor=Path(selected[0]['path']);old=descriptor.parent
+  if descriptor.name!='effective-input.json' or old==effective or old.parent!=effective.parent or not re.fullmatch('[0-9a-f]{32}',old.name):return None
+  pairs={str(old/role):str(effective/role)for role in roles}
+  previous={row['path']:row for row in selected}
+  now={row['path']:row for row in current}
+  pinned={row['path']:row for row in pins}
+  if len(previous)!=len(selected)or len(pinned)!=len(pins):return None
+  if not pairs.keys()<=previous.keys() or not set(pairs.values())<=now.keys():return None
+  if {pairs.get(name,name)for name in previous}!=now.keys():return None
+  if any(row!=now[name]for name,row in previous.items()if name not in pairs):return None
+  if any(previous[name]!=pinned.get(name)for name in pairs):return None
+  if not unchanged(pins):return None
+  for before,after in pairs.items():
+   if snapshot(after)!=now[after]or digest(before)!=digest(after):return None
+   if snapshot(before)!=previous[before]or snapshot(after)!=now[after]:return None
+  updated=dict(saved,selected_inputs=current,pins=[now[pairs[row['path']]]if row['path']in pairs else row for row in pins])
+  return updated if unchanged(updated['pins'])else None
+ except(OSError,ValueError,KeyError,TypeError,IndexError):return None
+
+# Do not adopt a compiled library across paths when implicit compiler inputs
+# can enter through the environment rather than the observed dependency files.
+IMPLICIT_TOOL_ENV = ('CPATH','C_INCLUDE_PATH','CPLUS_INCLUDE_PATH','OBJC_INCLUDE_PATH',
+                     'OBJCPLUS_INCLUDE_PATH','LIBRARY_PATH','COMPILER_PATH','SDKROOT',
+                     'DEVELOPER_DIR','TOOLCHAINS','MACOSX_DEPLOYMENT_TARGET',
+                     'SOURCE_DATE_EPOCH','PYTHONPATH','PYTHONSTARTUP')
+IMPLICIT_TOOL_PREFIXES = ('CCC_', 'CLANG_', 'GCC_', 'LD_', 'LD64_', 'RC_', 'SDK_')
+
+class PortableReady:
+ """A second lookup for a ready product with complete bundle-role evidence."""
+
+ def __init__(self,producer,request):
+  self.producer=producer
+  self.code,self.frozen=producer.a.portable_scope
+  self.request=dict(request,tools=self.location(request['tools']),
+                    include=[self.location(path)for path in request['include']],
+                    dependency_roots=sorted(key(self.location(path))for path in request['dependency_roots']))
+  self.platform=dict(os=os.uname().release,python=sys.version,
+                     python_home=self.location(producer.env.get('PYTHONHOME')or '/'))
+  self.index=producer.root/('portable-ready-'+key(self.request)+'.json')
+
+ def location(self,path):
+  path=Path(path)
+  return {'role':str(path.relative_to(self.code))} if path.is_relative_to(self.code) else str(path)
+
+ def include_tree(self,roots):
+  # Record nested names as well as the observed positive dependencies. A
+  # newly introduced shadow header can change preprocessing without touching
+  # any of the headers listed in the old compiler depfiles.
+  inventory={}
+  pending=list(roots)
+  count=0
+  while pending:
+   directory=pending.pop()
+   pin=snapshot(directory,True)
+   names={}
+   with os.scandir(directory)as children:
+    for child in children:
+     count+=1
+     need(count<=16384,'CPU portable include namespace budget exceeded')
+     need(not child.is_symlink(),'CPU portable include namespace contains a link')
+     if child.is_dir(follow_symlinks=False):
+      names[child.name]='directory';pending.append(Path(child.path))
+     else:
+      need(child.is_file(follow_symlinks=False),'CPU portable include namespace contains a special file')
+      names[child.name]='file'
+   need(snapshot(directory,True)==pin,'CPU portable include directory changed during observation')
+   self.producer.remember(pin)
+   inventory[key(self.location(directory))]=names
+  return inventory
+
+ def file_roles(self,pins):
+  roles={}
+  for row in pins:
+   path=Path(row['path'])
+   if not path.is_relative_to(self.code)or row['directory']:continue
+   role=str(path.relative_to(self.code));want=self.frozen.get(role)
+   # Packaged Python has its own runtime closure outside the CPU manifest.
+   need(want is not None or path.is_relative_to(self.code/'python'),
+        'CPU portable input has no admitted role')
+   observed=digest(path)
+   need((want is None or observed==want)and snapshot(path)==row,
+        'CPU portable file changed during observation')
+   roles[role]=observed
+  return roles
+
+ def tool_closures(self,closures):
+  return {name:sorted((key(self.location(path)),value)for path,value in files.items())
+          for name,files in closures.items()}
+
+ def proof(self,inventory,closures,pins):
+  return dict(schema=1,request=self.request,code=str(self.code),platform=self.platform,
+              includes=key(inventory),tools=key(self.tool_closures(closures)),files=self.file_roles(pins))
+
+ def load(self,current,request,effective,export_roles,source):
+  if not self.index.is_file():return None
+  producer=self.producer;original_pins=dict(producer.pins)
+  try:
+   saved=read_json(self.index);proof=saved['portable'];old=Path(proof['code'])
+   if (saved.get('schema')!=1 or proof['schema']!=1 or proof['request']!=self.request
+       or proof['platform']!=self.platform):
+    return None
+   need(old.is_absolute() and old.parts[-3:]==('Contents','Resources','bbport'),'invalid former CPU bundle root')
+   old_files=proof['files']
+   need(set(old_files)=={str(Path(row['path']).relative_to(old))for row in saved['pins']
+       if not row['directory'] and Path(row['path']).is_relative_to(old)},'incomplete CPU portable role proof')
+   roots=tuple(Path(path)for path in request['dependency_roots'])
+   inventory=self.include_tree(producer.package_includes())
+   need(key(inventory)==proof['includes'],'CPU portable header search namespace changed')
+   tools=producer.resolve_build_tools(roots)
+   need(key(self.tool_closures(tools))==proof['tools'],'CPU portable tool resolution changed')
+   python_files=producer.pin_python()
+   need({str(Path(path).relative_to(self.code))for path in python_files if Path(path).is_relative_to(self.code)}
+        =={name for name in old_files if Path(name).is_relative_to('python')},
+        'CPU portable Python runtime inputs changed')
+   rebound_files={}
+   def rebind(row):
+    if row['path'] in rebound_files:return rebound_files[row['path']]
+    previous=Path(row['path'])
+    if not previous.is_relative_to(old):return row
+    role=str(previous.relative_to(old));path=self.code/role
+    fresh=snapshot(path,row['directory'])
+    if row['directory']:
+     need(fresh==producer.pins.get(str(path)),'CPU portable header directory is unproved')
+    else:
+     want=old_files[role]
+     need(self.frozen.get(role)==want or path.is_relative_to(self.code/'python'),
+          'CPU portable package role is no longer admitted')
+     need(digest(path)==want and snapshot(path)==fresh,'CPU portable package role bytes changed')
+    rebound_files[row['path']]=fresh
+    return fresh
+   rebound=dict(saved,request=request,selected_inputs=[rebind(row)for row in saved['selected_inputs']],
+                pins=[rebind(row)for row in saved['pins']])
+   if rebound['selected_inputs']!=current or not unchanged(rebound['pins']):
+    rebound=(rebind_identical_effective_export(rebound,current,effective,export_roles)
+             or (rebind_identical_import_source(rebound,current,source)if source else None))
+   need(rebound is not None and rebound['selected_inputs']==current and unchanged(rebound['pins'])
+        and unchanged(list(producer.pins.values())),'CPU portable pinned dependency changed')
+   rebound['portable']=dict(proof,code=str(self.code))
+   return rebound
+  except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError):
+   return None
+  finally:
+   producer.pins=original_pins
+
 class Producer:
  def __init__(self,args):
   self.a=args;self.count=dict(generator_processes=0,preprocessor_processes=0,object_compiles=0,object_reuses=0,link_processes=0)
   self.env=safe_env();self.pins={};self.root=args.work;self.mutex=threading.Lock()
   self.logs=child_directory(self.root,'logs',create=True)
   self.session=uuid.uuid4().hex;self.log_sequence=0
- def pin(self,path):
-  row=snapshot(path)
-  with self.mutex:self.pins[row['path']]=row
+ def remember(self,row):
+  with self.mutex:
+   need(self.pins.setdefault(row['path'],row)==row,'CPU input changed during preparation: '+row['path'])
   return row
+ def pin(self,path,directory=False):
+  return self.remember(snapshot(path,directory))
  def increment(self,name):
   with self.mutex:self.count[name]+=1
  def run(self,argv,name,*,env=None,timeout=900):
@@ -109,6 +287,26 @@ class Producer:
      visit(dep,executable,runpaths)
    need(snapshot(path)==before,'CPU tool changed during dependency registration')
   visit(binary,binary,());return rows
+ def package_includes(self):
+  return (VENDOR/'tools/recomp/sdkless',VENDOR/'src',*self.a.include)
+ def resolve_build_tools(self,roots):
+  a=self.a
+  return {name:self.closure(path,roots)for name,path in
+          (('scan',a.tools/'bbcpu-scan'),('generator',a.tools/'bbrecomp'),('compiler',a.compiler),('linker',a.linker))}
+ def pin_python(self):
+  # These modules are already loaded by the producer and its catalogue
+  # parser. Pin their actual origins along with the interpreter runtime.
+  python=Path(sys.executable).resolve(strict=True)
+  scope=self.a.portable_scope[0]
+  paths={python}
+  if python.is_relative_to(scope/'python'):
+   paths.add(scope/'python/lib/Python')
+  for module in tuple(sys.modules.values()):
+   path=getattr(module,'__file__',None)
+   if path and Path(path).is_relative_to(scope/'python'):
+    paths.add(Path(path).resolve(strict=True))
+  for path in sorted(paths):self.pin(path)
+  return paths
  def object(self,source,flags,salt,objects,scratch):
   # Compile the very preprocessed bytes used for the key, not a second read of
   # possibly changed headers. Comments/names and include-directory locations
@@ -120,7 +318,7 @@ class Producer:
   for name in shlex.split(deptext[len('bbcpu:'):]):
    path=Path(name).resolve(strict=True);self.pin(path)
    if not path.is_relative_to(self.root):
-    with self.mutex:self.pins[str(path.parent)]=snapshot(path.parent,True)
+    self.pin(path.parent,True)
   fingerprint=key(dict(schema=1,compiler=salt,options=original.CFLAGS,clock='native-tsc-abi5',preprocessed_sha256=digest(preprocessed)))
   index=objects/(fingerprint+'.json')
   if index.exists():
@@ -156,33 +354,52 @@ class Producer:
   selected_inputs=list(self.pins.values())
   request=dict(schema=1,effective_identity=doc['effective_identity'],resume_entries=resume_entries,import_input=import_input,cpu_contract=abi['header_contract_sha256'],compiler=str(a.compiler),linker=str(a.linker),sdk=str(a.sdk),tools=str(a.tools),include=[str(p.resolve(strict=True))for p in a.include],dependency_roots=sorted(str(p.resolve(strict=True))for p in a.dependency_root),options=original.CFLAGS,allowed_undefined=original.ALLOWED_UNDEFINED,clock='native-tsc-abi5')
   index=self.root/('ready-'+key(request)+'.json')
+  export_roles=('effective-input.json','effective.elf','pointers.txt',*(('analysis/effective.elf',)if analysis!=effective/'effective.elf'else()))
+  portable=None;portable_inputs=None
+  if getattr(a,'portable_scope',None)and not any(value and
+     (name in IMPLICIT_TOOL_ENV or name.startswith(IMPLICIT_TOOL_PREFIXES))for name,value in self.env.items()):
+   portable=PortableReady(self,request)
   # A final library does not depend on retaining its intermediate .o/C files.
   # The entry records real input/closure pins and the final immutable products.
-  reusable_compiled=None;saved={}
+  reusable_compiled=None;saved={};inputs_match=False
   if index.exists():
    try:saved=read_json(index)
-   except(Exception):saved={}
-   inputs_match=saved.get('schema')==1 and saved.get('request')==request and saved.get('selected_inputs')==selected_inputs and unchanged(saved.get('pins',[]))
-   if not inputs_match and import_input and saved.get('schema')==1 and saved.get('request')==request:
-    rebound=rebind_identical_import_source(saved,selected_inputs,import_input)
+   except (OSError,ValueError):saved={}
+   if not isinstance(saved,dict):saved={}
+   same_request=saved.get('schema')==1 and saved.get('request')==request
+   inputs_match=same_request and saved.get('selected_inputs')==selected_inputs and unchanged(saved.get('pins',[]))
+   if not inputs_match and same_request:
+    rebound=rebind_identical_effective_export(saved,selected_inputs,effective,export_roles)
+    if rebound is None and import_input:
+     rebound=rebind_identical_import_source(saved,selected_inputs,import_input)
     if rebound is not None:
      shutil.copyfile(index,index.with_name(index.stem+'-previous-'+self.session+'.json'));write_json(index,rebound);saved=rebound;inputs_match=True
-   if inputs_match:
-    artifact=Path(saved.get('result',{}).get('artifact','/'))
-    product_names={Path(p['path']).name for p in saved.get('products',[])}
-    products_match=artifact.is_relative_to(self.root/'generations')and product_names=={'effective.elf','librecomp.dylib','bbcpu.aot-receipt'}and len(saved.get('products',[]))==3 and all(Path(p['path']).parent==artifact for p in saved['products'])
-    if products_match and unchanged(saved.get('products',[])):
-     emit('done',**saved['result'],reused_ready=True,seconds=time.monotonic()-started,counters=self.count);return saved['result']
-    # A broken final library/receipt needs a relink, not another whole-game
-    # scan/preprocess pass, when its actual immutable objects still verify.
-    candidate=saved.get('compiled',[])
-    if candidate and saved.get('linker'):
-     valid=True
-     for row in candidate:
-      file=Path(row['file'])
-      try:valid=valid and file.parent==self.root/'objects'and snapshot(file)['stat'][2]==os.getuid()and digest(file)==row['sha256']
-      except(OSError,ValueError):valid=False
-     if valid:reusable_compiled=[(Path(row['file']),row['fingerprint'])for row in candidate]
+  adopted=False
+  if not inputs_match and portable is not None:
+   rebound=portable.load(selected_inputs,request,effective,export_roles,import_input)
+   if rebound is not None:
+    saved=rebound;inputs_match=adopted=True
+  if inputs_match:
+   artifact=Path(saved.get('result',{}).get('artifact','/'))
+   product_names={Path(p['path']).name for p in saved.get('products',[])}
+   products_match=artifact.is_relative_to(self.root/'generations')and product_names=={'effective.elf','librecomp.dylib','bbcpu.aot-receipt'}and len(saved.get('products',[]))==3 and all(Path(p['path']).parent==artifact for p in saved['products'])
+   if products_match and unchanged(saved.get('products',[])):
+    if adopted:
+     need(unchanged(saved['pins'])and unchanged(saved['products']),'CPU inputs changed before portable ready publication')
+     if index.exists():shutil.copyfile(index,index.with_name(index.stem+'-previous-'+self.session+'.json'))
+     write_json(index,saved)
+    emit('done',**saved['result'],reused_ready=True,seconds=time.monotonic()-started,counters=self.count,
+         **({'portable_ready_reused':True}if adopted else {}));return saved['result']
+   # A broken final library/receipt needs a relink, not another whole-game
+   # scan/preprocess pass, when its actual immutable objects still verify.
+   candidate=saved.get('compiled',[])
+   if candidate and saved.get('linker'):
+    valid=True
+    for row in candidate:
+     file=Path(row['file'])
+     try:valid=valid and file.parent==self.root/'objects'and snapshot(file)['stat'][2]==os.getuid()and digest(file)==row['sha256']
+     except(OSError,ValueError):valid=False
+    if valid:reusable_compiled=[(Path(row['file']),row['fingerprint'])for row in candidate]
   if reusable_compiled is None:
    need(digest(effective/'effective.elf')==doc['effective_elf_sha256'],'effective ELF digest mismatch')
    for name,expected in abi['headers'].items():
@@ -196,16 +413,27 @@ class Producer:
    need(self.run([a.tools/'bbrecomp','--api'],'api',timeout=10).strip()=='5','selected generator ABI differs from CPU')
    need(self.run([a.tools/'bbrecomp','--abi-identity'],'compiled-cpu-contract',timeout=10).strip()==abi['header_contract_sha256'],'selected generator compiled CPU contract differs from descriptor')
    roots=tuple(p.resolve(strict=True)for p in a.dependency_root)
-   tools={name:content_closure(self.closure(a.tools/name,roots),a.tools/name)for name in('bbcpu-scan','bbrecomp')}
-   compiler=content_closure(self.closure(a.compiler,roots),a.compiler)
-   linker=content_closure(self.closure(a.linker,roots),a.linker)
+   closures=self.resolve_build_tools(roots)
+   tools={name:content_closure(closures[role],a.tools/name)for name,role in
+          (('bbcpu-scan','scan'),('bbrecomp','generator'))}
+   compiler=content_closure(closures['compiler'],a.compiler)
+   linker=content_closure(closures['linker'],a.linker)
    resource=Path(self.run([a.compiler,'-print-resource-dir'],'resource',timeout=15).strip()).resolve(strict=True)/'include'
    need(resource.is_dir(),'selected compiler resource headers absent')
-   include=[VENDOR/'src',*a.include];sdkless=VENDOR/'tools/recomp/sdkless'
+   sdkless, *include = self.package_includes()
    flags=compile_flags(resource,include)
    compiler_key=key(compiler)
    for directory in [resource,sdkless,*include]:
-    directory=directory.resolve(strict=True);self.pins[str(directory)]=snapshot(directory,True)
+    self.pin(directory.resolve(strict=True),True)
+   if portable is not None:
+    try:
+     inventory=portable.include_tree(self.package_includes())
+     portable.include_tree([resource])
+     self.pin(a.sdk/'usr/lib',True)
+     self.pin_python()
+     portable_inputs=(inventory,closures)
+    except (OSError,ValueError):
+     portable=None
    generation_key=key(dict(effective=doc['effective_identity'],tools=tools,annotations=digest(VENDOR/'annotations/functions.tsv'),generator_options='upstream-defaults-native-tsc-v1'))
    attempts=child_directory(self.root,'generations',create=True);objects=child_directory(self.root,'objects',create=True)
    stage=attempts/(generation_key+'-'+self.session);stage.mkdir(mode=0o700);scan=stage/'scan';scan.mkdir();gen=stage/'gen';gen.mkdir();scratch=stage/'preprocessed';scratch.mkdir()
@@ -259,7 +487,10 @@ class Producer:
    value=raw[at:end].decode();at=end+1
    if opcode==0x10:
     path=Path(value).resolve(strict=True)
-    if not path.is_relative_to(self.root):self.pin(path);link_inputs[str(path.relative_to(a.sdk))if path.is_relative_to(a.sdk)else path.name]=digest(path)
+    if not path.is_relative_to(self.root):
+     self.pin(path)
+     if portable is not None and path.is_relative_to(a.sdk):self.pin(path.parent,True)
+     link_inputs[str(path.relative_to(a.sdk))if path.is_relative_to(a.sdk)else path.name]=digest(path)
   artifact_key=key(dict(product=artifact_key,link_inputs=link_inputs))
   self.run(['/usr/bin/codesign','--force','--sign','-',library],'sign')
   library_sha=digest(library)
@@ -271,15 +502,34 @@ class Producer:
   result=dict(artifact=str(artifact),artifact_key=artifact_key,functions=function_count,generated_units=source_count,library_bytes=library.stat().st_size,library_sha256=library_sha,effective_identity=doc['effective_identity'],header_contract_sha256=abi['header_contract_sha256'])
   products=[snapshot(artifact/name)for name in('effective.elf','librecomp.dylib','bbcpu.aot-receipt')]
   if index.exists():shutil.copyfile(index,index.with_name(index.stem+'-previous-'+self.session+'.json'))
-  write_json(index,dict(schema=1,request=request,selected_inputs=selected_inputs,pins=pins,products=products,result=result,linker=linker,compiled=[dict(file=str(file),fingerprint=fp,sha256=digest(file))for file,fp in compiled]))
-  emit('done',**result,reused_ready=False,seconds=time.monotonic()-started,counters=self.count);return result
+  record=dict(schema=1,request=request,selected_inputs=selected_inputs,pins=pins,products=products,result=result,
+              linker=linker,compiled=[dict(file=str(file),fingerprint=fp,sha256=digest(file))for file,fp in compiled])
+  if portable is not None:
+   if portable_inputs is not None:
+    try:record['portable']=portable.proof(*portable_inputs,pins)
+    except (OSError,ValueError):pass
+   elif 'portable' in saved and saved['portable']['platform']==portable.platform:
+    record['portable']=saved['portable']
+  # Fence the complete inputs again after the portable role reads. No ready
+  # index may publish against inputs that moved while the proof was made.
+  need(unchanged(pins)and unchanged(products),'CPU preparation changed during ready publication')
+  write_json(index,record)
+  registered=False
+  if 'portable' in record:
+   try:write_json(portable.index,record);registered=True
+   except OSError:pass  # The exact-path ready product has already published.
+  emit('done',**result,reused_ready=False,seconds=time.monotonic()-started,counters=self.count,
+       **({'portable_ready_registered':True}if registered else {}));return result
 
 def main():
  p=argparse.ArgumentParser(description=__doc__)
  for name in('effective','work','tools','abi','compiler','linker','sdk'):p.add_argument('--'+name,type=Path,required=True)
  p.add_argument('--dependency-root',type=Path,action='append',required=True);p.add_argument('--include',type=Path,action='append',default=[])
+ p.add_argument('--formal-code-root',type=Path);p.add_argument('--formal-data-root',type=Path)
  p.add_argument('--jobs',default='auto');a=p.parse_args();maximum_jobs(a.jobs)
- a.compiler=a.compiler.resolve(strict=True);a.linker=a.linker.resolve(strict=True);a.sdk=a.sdk.resolve(strict=True);a.tools=a.tools.resolve(strict=True);a.abi=a.abi.resolve(strict=True);a.work=work_root(a.work)
+ a.compiler=a.compiler.resolve(strict=True);a.linker=a.linker.resolve(strict=True);a.sdk=a.sdk.resolve(strict=True);a.tools=a.tools.resolve(strict=True);a.abi=a.abi.resolve(strict=True)
+ formal=formal_producer_scope(a);a.portable_scope=formal[1]if formal else None
+ a.work=work_root(a.work,formal[0]if formal else None)
  lock=os.open(a.work/'.bbcpu-writer.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
  try:
   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);Producer(a).prepare()

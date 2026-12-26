@@ -9,7 +9,7 @@ class TypedContracts(unittest.TestCase):
  def fixture(self,root):
   inp=root/'input';out=root/'output';inp.mkdir();out.mkdir();(inp/'profile.bin').write_bytes(b'authored profile')
   spv=b'authored output';spec=b'authored typed canonical';facts=dict(companion_key='1'*64,input_integrity_sha256='2'*64,program_hash='3'*16,hardware_stage='vertex',logical_stage='vertex',permutation=7,permutation_hash='4'*16,reference_origin=2,canonical_spec_sha256=hashlib.sha256(spec).hexdigest(),code_sha256='5'*64,observed_spirv_sha256=hashlib.sha256(spv).hexdigest(),observed_spirv_bytes=len(spv))
-  p=dict(kind='owned-fetch-companion-module-input',selected_backend_sha256='6'*64,profile=dict(path=str(inp/'profile.bin')),expected=facts,target_specs=[]);(inp/'packet.json').write_text(json.dumps(p));(out/'module.spv').write_bytes(spv);(out/'canonical-spec.bin').write_bytes(spec);(out/'result.json').write_text('{}')
+  p=dict(packet_schema=1,kind='owned-fetch-companion-module-input',selected_backend_sha256='6'*64,profile=dict(path=str(inp/'profile.bin')),expected=facts,target_specs=[]);(inp/'packet.json').write_text(json.dumps(p));(out/'module.spv').write_bytes(spv);(out/'canonical-spec.bin').write_bytes(spec);(out/'result.json').write_text('{}')
   r=dict(candidate_only=True,companion_contract_schema=1,input_packet_sha256=file_sha(inp/'packet.json'),source_compiler_sha256='6'*64,status='completed',association=facts,spirv_sha256=facts['observed_spirv_sha256'],spirv_bytes=len(spv),target_spec_sha256s=[])
   for k in('runtime_cache_import_allowed','gpu_started','native_info_srt_deserialized','old_walker_executed','guest_memory_read','full_final_pso_ready'):r[k]=False
   for k in('native_module_compiled','expected_spirv_equal','runtime_after_equal','canonical_specialization_equal','program_base_from_owned_snapshot','current_generated_srt_verified','target_canonical_specs_verified'):r[k]=True
@@ -62,7 +62,9 @@ class TypedContracts(unittest.TestCase):
     for k in('native_module_compiled','expected_spirv_equal','runtime_after_equal','canonical_specialization_equal','program_base_from_owned_snapshot','current_generated_srt_verified','target_canonical_specs_verified'):r[k]=True
     (out/'result.json').write_text(json.dumps(r));return r
    args=dict(context=dict(capture_root=capture,game_root=root),gpu=gpu,root=store,component=dict(library='/not-executed',library_sha256='d'*64,module_consumer_sha256='e'*64),identity={},catalog={},cohort=cohort,nonce=nonce,profiles={profile_sha:dict(path=str(profile),sha256=profile_sha)},targets={},index=index,index_path=store/'index.json',check=lambda:None,deadline=time.monotonic()+60,native_runner=native)
+   args.update(required_only=True,targets={(f'{n+1:016x}','vertex','vertex',f'{n+200:016x}',hashlib.sha256(b'authored'+bytes([n])).hexdigest(),profile_sha):{}for n in range(21)})
    report,ready=prepare(**args);self.assertEqual(counter['module'],21);self.assertEqual(len(ready),21);self.assertEqual(report['counts']['native_completed'],21)
+   self.assertEqual(report['counts']['verified_required_products'],21);self.assertEqual(report['counts']['initial_verified_required_products'],0)
    report,ready=prepare(**args);self.assertEqual(counter['module'],21);self.assertEqual(report['counts']['verified_existing'],21);self.assertEqual(counter['inventory'],2)
 class TargetProductReuse(unittest.TestCase):
  fixture=TypedContracts.fixture
@@ -94,8 +96,14 @@ class TargetProductReuse(unittest.TestCase):
   from game_companion_modules import verified_entry
   with tempfile.TemporaryDirectory()as tmp:
    root=Path(tmp).resolve();p,e,a=self.entry(root)
-   for k,v in [('profile_sha','9'*64),('nonce','9'*64),('cohort','9'*64),('game_root',root/'other'),('component',dict(library='/other',library_sha256='6'*64))]:
+   for k,v in [('profile_sha','9'*64),('nonce','9'*64),('cohort','9'*64),('game_root',root/'other'),('component',dict(library='/other',library_sha256='9'*64))]:
     with self.assertRaises(ValueError):verified_entry(e,**dict(a,**{k:v}))
+ def test_same_proven_compiler_bytes_at_new_path_preserve_original_packet(self):
+  from game_companion_modules import verified_entry
+  with tempfile.TemporaryDirectory()as tmp:
+   p,e,a=self.entry(Path(tmp).resolve());before=Path(e['packet']).read_bytes()
+   self.assertEqual(verified_entry(e,**dict(a,component=dict(a['component'],library='/new/package/library'))),e)
+   self.assertEqual(Path(e['packet']).read_bytes(),before)
  def test_target_and_original_full_source_cannot_be_forged(self):
   from game_companion_modules import verified_entry
   with tempfile.TemporaryDirectory()as tmp:
@@ -163,6 +171,24 @@ class RequiredProductLookup(unittest.TestCase):
   for change in(dict(required_code={self.key:'f'*64}),dict(targets={self.key:{'f'*64:self.meta}})):
    report,ready=self.prepare(**change);self.assertFalse(ready);self.assertEqual(report['status'],'partial')
   self.assertEqual(len(self.calls),2)
+ def test_only_unresolved_target_profiles_request_inventory(self):
+  wanted=self.profile['sha256'];other=self.base/'other-profile.bin';other.write_bytes(b'other profile')
+  other_sha=file_sha(other);unrelated=self.base/'unrelated-profile.bin';unrelated.write_bytes(b'unrelated profile')
+  unrelated_sha=file_sha(unrelated)
+  profiles={wanted:self.profile,other_sha:dict(path=str(other),sha256=other_sha),
+   unrelated_sha:dict(path=str(unrelated),sha256=unrelated_sha)}
+  requests=[]
+  def native(component,path,out,*args):
+   packet=json.loads(Path(path).read_text());requests.append(packet['profile']['sha256'])
+   return self.native(component,path,out,*args)
+  missing=self.key[:-1]+(other_sha,)
+  report,ready=self.prepare(profiles=profiles,targets={**self.targets,missing:{}},native_runner=native)
+  self.assertEqual(set(ready),{self.key});self.assertEqual(requests,[other_sha])
+  self.assertEqual(report['counts']['unneeded_inventory_profiles'],2)
+  self.assertEqual(report['gaps']['required-targets-unresolved'],1)
+  requests.clear()
+  self.prepare(profiles=profiles,targets={},required_only=False,native_runner=native)
+  self.assertEqual(requests,[wanted,other_sha,unrelated_sha])
  def test_bad_lookup_hint_is_rebuilt_but_bad_native_receipt_is_not_promoted(self):
   self.index['companion_required_index_schema']=1;self.index['companion_required_index']='bad hint'
   report,ready=self.prepare();self.assertIn(self.key,ready);self.assertEqual(self.calls,[])

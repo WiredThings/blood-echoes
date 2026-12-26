@@ -1,4 +1,5 @@
 #include "bb_staging_recent.h"
+#include "bb_staging_idle.h"
 #include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_texture_lineage.h"
 #include "video_core/renderer_metal/mtl_texture_lineage_api.h"
@@ -46,8 +47,6 @@ namespace {
 
 constexpr u64 StagingBlockSize = 16_MB;
 constexpr u64 LargeMinGranularity = 64_KB;
-constexpr u64 RingIdleFrames = 3000;
-constexpr u64 LargeIdleFrames = 3000;
 struct StagingAuditCounters {
     std::array<u64,3> calls{},bytes{},medium_calls{},medium_bytes{};
     bool Enabled() const {static const bool on=[] {const char* v=std::getenv("BB_MTL_STAGING_AUDIT");return v&&v[0]=='1';}();return on;}
@@ -566,7 +565,7 @@ StagingPool::StagingPool(Runtime& backend_) : backend{backend_} {
     const char* env = std::getenv("BB_STAGING_KEEP_MB");
     keep_blocks = (env ? std::strtoull(env, nullptr, 10) : 512) * 1_MB / StagingBlockSize;
     if(const char* hot=std::getenv("BB_MTL_HOT_STAGING_REUSE");hot&&hot[0]=='1')
-        std::printf("Metal staging recent reuse: enabled; DeviceLocal only; original fences, capacity and idle policy\n");
+        std::printf("Metal staging recent reuse: enabled; DeviceLocal only; current block first, completed idle backing eligible\n");
 }
 
 StagingPool::~StagingPool() = default;
@@ -739,17 +738,28 @@ void StagingPool::TickFrame() {
 
 void StagingPool::TrimRing(Ring& ring) {
     auto& blocks = ring.blocks;
-    u64 cached_bytes=0;for(const auto& block:blocks)cached_bytes+=block.buffer->SizeBytes();
+    u64 cached_bytes = 0, backed = 0;
+    for (const auto& block : blocks) {
+        cached_bytes += block.buffer->SizeBytes();
+        if (!block.discarded) backed += block.buffer->SizeBytes();
+    }
     for (size_t i = blocks.size(); i-- > 0;) {
         Block& block = blocks[i];
-        if (frame - block.last_used_frame < RingIdleFrames ||
-            !backend.IsFreeKnown(block.buffer->LastTick())) {
+        const u64 age = frame - block.last_used_frame;
+        // Keep the original erasure policy. Early trimming only discards
+        // completed storage, and RequestFromRing wakes it before use.
+        const bool evict = age >= BbStagingIdle::UsualFrames &&
+                           cached_bytes > keep_blocks * StagingBlockSize;
+        if (!evict && (block.discarded || !BbStagingIdle::Expired(age, backed, false))) {
             continue;
         }
-        if (cached_bytes <= keep_blocks * StagingBlockSize) {
-            if (!block.discarded) block.discarded = backend.DiscardIdleStaging(*block.buffer);
+        if (!backend.IsFreeKnown(block.buffer->LastTick())) continue;
+        if (!evict) {
+            block.discarded = backend.DiscardIdleStaging(*block.buffer);
+            if (block.discarded) backed -= block.buffer->SizeBytes();
             continue;
         }
+        if (!block.discarded) backed -= block.buffer->SizeBytes();
         cached_bytes-=block.buffer->SizeBytes();
         blocks.erase(blocks.begin() + i);
         if (i < ring.current) {
@@ -764,9 +774,15 @@ void StagingPool::TrimRing(Ring& ring) {
 }
 
 void StagingPool::TrimLarge(std::vector<LargeBuffer>& cache) {
-    std::erase_if(cache, [this](const LargeBuffer& entry) {
-        return !entry.held && frame - entry.last_used_frame >= LargeIdleFrames &&
-               backend.IsFreeKnown(entry.tick);
+    u64 backed = 0;
+    for (const auto& entry : cache) {
+        if (!entry.held) backed += entry.buffer->SizeBytes();
+    }
+    std::erase_if(cache, [this, &backed](const LargeBuffer& entry) {
+        if (!BbStagingIdle::Expired(frame - entry.last_used_frame, backed, entry.held) ||
+            !backend.IsFreeKnown(entry.tick)) return false;
+        backed -= entry.buffer->SizeBytes();
+        return true;
     });
 }
 

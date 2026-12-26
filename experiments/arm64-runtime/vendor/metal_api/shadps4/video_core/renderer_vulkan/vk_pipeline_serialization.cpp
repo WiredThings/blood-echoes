@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // The Vulkan part of a pipeline's disk cache entry. The keys, the shader metadata and the
-// cache walk are backend-neutral (video_core/pipeline_cache_core_serialization.cpp).
+// cache walk are backend-neutral (video_core/pipeline_cache_core_serialization.cpp
+// and video_core/pipeline_cache_runtime_warmup.cpp).
 
 #include "common/serdes.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"

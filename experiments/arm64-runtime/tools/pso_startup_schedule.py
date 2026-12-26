@@ -2,7 +2,7 @@
 
 Only a previous *actual* full native verification can publish this hint. Current
 code/options/manifest/toolchain identity and continuous event history must match.
-Owned geometry or unknown input protocols stay on their original native path.
+ Owned GS/static inputs use their exact previously verified file read sets.
 """
 from pathlib import Path
 import hashlib,json,os,stat,re
@@ -86,6 +86,7 @@ class Schedule:
  def __init__(self,manifest,*,context,environment,gpu,artifact,progress,code_identity,rows,fingerprint,check,selective=False):
   self.path=None;self.token=None;self.previous=None;self.roots=[];self.binding=None
   self.check=check;self.before_proof=None;self.reuse_via=None;self.selective=selective
+  self.selected=None;batch=None
   try:
    gpu=directory(gpu);artifact=directory(artifact);progress=directory(progress)
    if not artifact.is_relative_to(gpu)or not progress.is_relative_to(gpu):return
@@ -96,16 +97,28 @@ class Schedule:
    root=directory(local['BB_MTL_LOCAL_AOT_ROOT']);cohort=local['BB_MTL_LOCAL_AOT_COHORT'];build=local['BB_MTL_LOCAL_AOT_BUILD_ID']
    import re
    if root!=gpu/'local-metal'or not all(isinstance(x,str)and re.fullmatch('[0-9a-f]{64}',x)for x in(cohort,build)):return
+   if selective:
+    from pso_selected_schedule import Batch,Plan
+    batch=Batch(manifest,context=context,local=local,gpu=gpu,artifact=artifact,progress=progress,
+        code_identity=code_identity,fingerprint=fingerprint,rows=rows,check=check)
+    if batch.restore():
+     self.selected=batch;self.path=batch.path;self.roots=batch.roots;self.binding=batch.binding;return
+    plan=Plan(gpu,artifact,batch.requests,batch.libraries)
    roots={artifact,directory(root/cohort/'requests'),directory(root/cohort/'artifacts'/build)}
    n=0
    for unit in rows(manifest):
     check();n+=1
-    if n>100000 or unit.get('record_type')!='offline-pso-input'or 'owned_geometry_pso'in unit:return
+    if n>100000 or unit.get('record_type')!='offline-pso-input':return
+    if batch is not None:plan.add(unit);batch.stats['manifest_rows']+=1
+    elif 'owned_geometry_pso'in unit:return
     inp=input_identity(unit);cache=directory(inp['cache'])
-    if not cache.is_relative_to(gpu/'cache'):return
+    if not cache.is_relative_to(gpu/'cache')and batch is None:return
     roots.add(cache)
-    if len(roots)>16:return
+    if len(roots)>16 and batch is None:return
    if not n:return
+   if batch is not None and plan.extended:
+    batch.configure(plan);self.selected=batch;self.path=batch.path;self.roots=batch.roots;self.binding=batch.binding;return
+   if len(roots)>16:return
    self.roots=sorted(roots)
    self.binding=dict(schema=1,kind='anticipatory-pso-schedule-only',context=context,
                      manifest=fingerprint(manifest,check),local=local,code_identity=code_identity,recipes=n)
@@ -128,6 +141,7 @@ class Schedule:
     if not selective:self.before_proof=content_proof(self.roots,check)
   except(OSError,ValueError,TypeError,KeyError):self.path=None
  def reuse(self):
+  if self.selected is not None:return self.selected.reuse()
   self.check()
   if self.previous is None:return None
   try:
@@ -142,6 +156,7 @@ class Schedule:
               full_manifest_preparation_verified=False,native_verification_invoked_this_call=False,
               runtime_full_key_and_artifact_checks_retained=True,runtime_cache_import_allowed=False)
  def publish(self,result):
+  if self.selected is not None:return False # Selected aggregates require every original recipe read set.
   if self.path is None or result.get('status')!='completed'or result.get('full_manifest_preparation_verified')is not True:return False
   self.check()
   after=None if self.selective else content_proof(self.roots,self.check)
@@ -162,6 +177,7 @@ class Schedule:
   those checks and must remain continuous through publication. New outputs
   during preparation defer this shortcut until a stable subsequent start.
   """
+  if self.selected is not None:return self.selected.publish(result,verified_count)
   if self.path is None or self.token is None or result.get('status')!='completed'or result.get('required_preparation_complete')is not True:return False
   if type(verified_count)is not int or verified_count!=self.binding['recipes']:return False
   self.check()
@@ -171,3 +187,9 @@ class Schedule:
   saved=dict(body=body,sha256=digest(body))
   if len(json.dumps(saved,separators=(',',':')).encode())>MAX_MESSAGE or not replaceable(self.path):return False
   write_json(self.path,saved);return True
+
+ def accept_recipe(self,unit,files):
+  if self.selected is not None:self.selected.accept(unit,files)
+
+ def close(self):
+  if self.selected is not None:self.selected.close()

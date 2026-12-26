@@ -1417,14 +1417,6 @@ std::optional<ShaderModuleHandle> PipelineCacheCore::ReplaceShader(ShaderModuleH
     return new_module;
 }
 
-std::string PipelineCacheCore::GetShaderName(Shader::HwStage stage, u64 hash,
-                                         std::optional<size_t> perm) {
-    if (perm) {
-        return fmt::format("{}_{:#018x}_{}", stage, hash, *perm);
-    }
-    return fmt::format("{}_{:#018x}", stage, hash);
-}
-
 void PipelineCacheCore::DumpShader(std::span<const u32> code, u64 hash, Shader::HwStage stage,
                                size_t perm_idx, std::string_view ext) {
     if (!EmulatorSettings.IsDumpShaders()) {

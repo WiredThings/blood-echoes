@@ -20,7 +20,7 @@ def file_identity(path):
     with path.open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
     return dict(sha256=digest,bytes=path.stat().st_size)
 
-def make_manifest(*,translator_artifacts,game_artifacts,options,profile,identity_reader=file_identity):
+def make_manifest(*,translator_artifacts,game_artifacts,options,profile,identity_reader=file_identity,native_domains=None):
     # Inputs are actual loaded/build artifacts and actual applied game patch inputs,
     # not a version label, program hash, cache inventory count or directory name.
     if not translator_artifacts or not game_artifacts or not profile:
@@ -28,6 +28,10 @@ def make_manifest(*,translator_artifacts,game_artifacts,options,profile,identity
     manifest=dict(schema=1,translator={k:identity_reader(v)for k,v in sorted(translator_artifacts.items())},
                   game={k:identity_reader(v)for k,v in sorted(game_artifacts.items())},
                   options=dict(sorted(options.items())),profile=profile)
+    if native_domains is not None:
+        manifest.update(schema=2,native_domains=native_domains)
+        from compilation_domains import split_manifest
+        split_manifest(manifest) # Retain actual translator bytes; no synthetic byte hash.
     payload=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode()
     return hashlib.sha256(payload).hexdigest(),manifest
 
@@ -42,15 +46,9 @@ def resolve_gpu_identity(target,backend_root,*,code_owners=None):
 def resolve_gpu_identity_full(target,backend_root,*,code_owners=None):
     # Resolve the selected executable's actual single GPU load edge, then reuse
     # the existing ownership/architecture/signature/SHA verification contract.
-    import subprocess
-    from gpu_candidate_identity import verify,sha,resolve_gpu_edge,output
+    from gpu_candidate_identity import identify
     target=Path(target).resolve(strict=True)
-    deps=[line.strip().split(' (compatibility')[0]for line in output(['/usr/bin/otool','-L',str(target)]).splitlines()[1:]]
-    edges=[edge for edge in deps if Path(edge).name.startswith('libbbgpu')]
-    if len(edges)!=1:raise ValueError('selected executable must have exactly one GPU load edge')
-    edge=edges[0]
-    library=resolve_gpu_edge(target,edge)
-    return verify(dict(target=str(target),library=str(library),library_sha256=sha(library)),backend_root,**({'code_owners':code_owners}if code_owners is not None else{}))
+    return identify(target,backend_root,code_owners=code_owners)
 
 
 def prepare_startup_archive_policy(*,enabled,engine,selected_executable,backend_root,
@@ -73,7 +71,7 @@ def prepare_startup_archive_policy(*,enabled,engine,selected_executable,backend_
     # is retained as provenance; it is not a reason to replace the compiler's
     # whole namespace. Old namespaces remain on disk. SDK-qualified identical
     # library products can be adopted through the original builder's full proof.
-    if isinstance(manifest,dict)and manifest.get('schema')==1 and set(manifest)=={'schema','translator','game','options','profile'}:
+    if isinstance(manifest,dict)and manifest.get('schema')in(1,2):
         from compilation_domains import split_manifest
         identity['domains']=split_manifest(manifest)
         identity['legacy_selection_token']=token

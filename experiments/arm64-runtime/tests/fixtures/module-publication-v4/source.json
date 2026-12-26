@@ -1,0 +1,7 @@
+{
+  "revision": "59537394",
+  "path": "experiments/arm64-runtime/tools/module_product_schedule.py",
+  "module_sha256": "309cafb3cbf8f84337475373b9fd4ba6a05dcbae55c9556ac22771c1540bbf31",
+  "method_sha256": "312e042ebc1d6e2fcd343a118041290a667209633543c828e48b6474ebace3b0",
+  "scope": "original publication algorithm only; authored state, no native execution"
+}

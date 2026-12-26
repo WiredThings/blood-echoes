@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Authored normal GetSharp + observer/store path, no game or renderer linked.
 #include "fetch_compile_observer.h"
-#include "fetch_compile_producer.h"
+#include "gpu_preparation/fetch_receipt_replay.h"
 #include "bbport_toggles.h"
 #include <fstream>
 #include <future>
@@ -42,6 +42,16 @@ struct Pause {std::binary_semaphore entered{0},release{0};std::atomic<bool>once{
 int main(int argc,char**argv){try{
  Check(argc==3,"authored private roots");std::filesystem::path root=std::filesystem::canonical(argv[1]),game=std::filesystem::canonical(argv[2]);auto receipt_path=root/"fetch-producer.receipt";auto original=Bytes(receipt_path);auto receipt=VerifyReceipt(root,game);Check(receipt.programs.size()==1,"verified actual loaded image and SFO");
  {auto bad=original;bad[48]^=std::byte{1};Write(receipt_path,bad);Reject([&]{VerifyReceipt(root,game);},"wrong actual image rejected");Write(receipt_path,original);}
+ // Historical compiler identity is source provenance only. Reading that data
+ // does not change the current runtime producer's actual-image admission.
+ {auto old=original;old[48]^=std::byte{1};Write(receipt_path,old);BbFetchStore::Digest provenance{};memcpy(provenance.data(),old.data()+48,provenance.size());
+  auto captured=VerifyReplaySourceReceipt(root,game,provenance);Check(captured.environment.compiler==provenance&&captured.programs==receipt.programs,"original source receipt decoded without executing original compiler");
+  Reject([&]{VerifyReceipt(root,game);},"historical source never grants current runtime admission");
+  Reject([&]{VerifyReplaySourceReceipt(root,game,receipt.environment.compiler);},"wrong claimed original compiler rejected");
+  auto requirement=SourceForReceipt(receipt,Shader::Profile{});const auto&program=receipt.programs.front();
+  Check(requirement.allows(requirement.context,program.hash,program.stage,program.code,program.bytes),"actual current program source may be replayed");
+  auto changed=program.code;changed[0]^=1;Check(!requirement.allows(requirement.context,program.hash,program.stage,changed,program.bytes),"changed current program is not made compatible by old source provenance");
+  Check(Bytes(receipt_path)==old,"replay leaves original source receipt bytes unchanged");Write(receipt_path,original);}
  {auto bad=original;std::fill(bad.begin()+80,bad.begin()+112,std::byte{});Write(receipt_path,bad);Reject([&]{VerifyReceipt(root,game);},"absent index proof rejected");Write(receipt_path,original);}
  {auto bad=original;bad[12]=std::byte{1};bad[13]=std::byte{128};Write(receipt_path,bad);Reject([&]{VerifyReceipt(root,game);},"oversized proof count rejected");Write(receipt_path,original);}
  {auto bad=original;bad[12]=std::byte{2};bad.insert(bad.end(),original.begin()+160,original.end());Write(receipt_path,bad);Reject([&]{VerifyReceipt(root,game);},"duplicate exact source proof rejected");Write(receipt_path,original);}

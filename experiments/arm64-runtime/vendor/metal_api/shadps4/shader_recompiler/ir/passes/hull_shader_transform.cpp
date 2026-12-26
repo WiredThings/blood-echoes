@@ -145,11 +145,10 @@ using namespace Shader::Optimiation::PatternMatching;
 
 static void InitTessConstants(IR::ScalarReg sharp_ptr_base, s32 sharp_dword_offset,
                               Shader::Info& info, Shader::RuntimeInfo& runtime_info,
-                              TessellationDataConstantBuffer& tess_constants) {
+                              TessellationCompileConstants& tess_constants) {
     info.tess_consts_ptr_base = sharp_ptr_base;
     info.tess_consts_dword_offset = sharp_dword_offset;
-    info.ReadTessConstantBuffer(tess_constants);
-    runtime_info.InitFromTessConstants(tess_constants);
+    info.InitTessRuntime(runtime_info, &tess_constants);
     return;
 }
 
@@ -609,7 +608,7 @@ void DomainShaderTransform(const IR::Program& program, const RuntimeInfo& runtim
 
 // Run before either hull or domain transform
 void TessellationPreprocess(IR::Program& program, RuntimeInfo& runtime_info) {
-    TessellationDataConstantBuffer tess_constants;
+    TessellationCompileConstants tess_constants;
     Shader::Info& info = program.info;
     // Find the TessellationDataConstantBuffer V#
     for (IR::Block* block : program.blocks) {
@@ -685,10 +684,10 @@ void TessellationPreprocess(IR::Program& program, RuntimeInfo& runtime_info) {
                     case TessConstantAttribute::LsStride:
                         // If not, we may need to make this runtime state for TES
                         ASSERT(info.sw_stage == SwStage::TessellationControl);
-                        inst.ReplaceUsesWithAndRemove(IR::Value(tess_constants.ls_stride));
+                        inst.ReplaceUsesWithAndRemove(IR::Value(tess_constants.ls_stride.value()));
                         break;
                     case TessConstantAttribute::HsCpStride:
-                        inst.ReplaceUsesWithAndRemove(IR::Value(tess_constants.hs_cp_stride));
+                        inst.ReplaceUsesWithAndRemove(IR::Value(tess_constants.hs_cp_stride.value()));
                         break;
                     case TessConstantAttribute::HsNumPatch:
                     case TessConstantAttribute::HsOutputBase:

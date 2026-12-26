@@ -6,6 +6,8 @@ E=Path(__file__).resolve().parent
 sys.path.insert(0,str(E))
 import prepare_game_psos as p
 import game_pso_queue as q
+import quick_restart_preparation as quick
+import startup_change_journal as journal
 class BuilderStopped(RuntimeError):pass
 class Observer:
  def system(self):return dict(pressure=1,locked=False,swap_mib=0)
@@ -59,4 +61,43 @@ class Controls(unittest.TestCase):
    raise AssertionError('query stop missing')
   with patch.object(q,'run_manifest',side_effect=driver):r=p.prepare(self.config,services=self.services)
   self.assertEqual(r['status'],'stopped')
+ def repair_environment(self,*,history=True,unchanged=True,packed=True):
+  local=self.gpu/'local-metal';cohort=self.config['cohort'];build='b'*64
+  roots=[local/cohort/'requests',local/cohort/'artifacts'/build]
+  for root in roots:root.mkdir(parents=True)
+  container=local/cohort/'library-containers-v1'/build
+  if packed:container.mkdir(parents=True)
+  roots.append(container if packed else local/cohort)
+  env=dict(BB_MTL_LOCAL_AOT_MODE='load',BB_MTL_LOCAL_AOT_ROOT=str(local),BB_MTL_LOCAL_AOT_COHORT=cohort,
+           BB_MTL_LOCAL_AOT_BUILD_ID=build,BB_MTL_LOCAL_AOT_ENVIRONMENT_ID='c'*64)
+  self.config.update(phase='prepare',repair_local=env)
+  def driver(*args,prepare_phase,**kwargs):
+   prepare=prepare_phase('prepare',lambda:None)
+   self.assertEqual(prepare.get('builder_invoked'),False if history else None)
+   anchor=prepare_phase('snapshot',lambda:None)
+   verified=prepare_phase('verify',lambda:None)
+   self.assertEqual(anchor['environment_identity'],verified['environment_identity'])
+   self.assertEqual(verified['status'],'environment-verified'if unchanged else'changed')
+   return dict(status='completed'if unchanged else'partial')
+  token={}if history else None
+  with patch.object(journal,'query',return_value=token)as queried,patch.object(journal,'unchanged',return_value=unchanged)as checked,patch.object(quick,'registered_local',return_value=True)as tools,patch.object(q,'run_manifest',side_effect=driver),patch.dict(self.services,local_prepare=unittest.mock.Mock(wraps=self.services['local_prepare'])):
+   result=p.prepare(self.config,services=self.services)
+   queried.assert_called_once_with(roots)
+   if history:
+    self.services['local_prepare'].assert_not_called()
+    checked.assert_called_once_with(token,roots)
+    self.assertEqual(tools.call_count,2)
+   else:
+    self.services['local_prepare'].assert_called_once()
+    tools.assert_not_called();checked.assert_not_called()
+  self.assertEqual(result.get('repair_local_environment_reused',False),history)
+  return result
+ def test_repair_reuses_registered_environment_without_library_builder(self):
+  self.assertEqual(self.repair_environment()['status'],'completed')
+ def test_repair_rejects_environment_changed_after_native_work(self):
+  self.assertEqual(self.repair_environment(unchanged=False)['status'],'partial')
+ def test_repair_without_complete_history_uses_original_builder(self):
+  self.assertEqual(self.repair_environment(history=False)['status'],'completed')
+ def test_repair_with_loose_libraries_fences_container_creation(self):
+  self.assertEqual(self.repair_environment(packed=False,unchanged=False)['status'],'partial')
 if __name__=='__main__':unittest.main(verbosity=2)

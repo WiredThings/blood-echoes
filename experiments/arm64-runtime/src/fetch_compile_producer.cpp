@@ -2,6 +2,7 @@
 #include "fetch_compile_producer.h"
 #include "fetch_compile_observer.h"
 #include "fetch_companion_mailbox.h"
+#include "gpu_preparation/worker_code_identity.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -95,7 +96,8 @@ static Receipt VerifyReceiptAgainst(const std::filesystem::path&root,const std::
  result.programs.reserve(count);for(size_t i=0;i<count;++i){ProgramProof p;p.stage=r.U32();p.hash=r.U64();p.code=r.D();p.bytes=r.U32();Need(p.stage<=6&&p.hash&&p.bytes&&p.bytes<=512*1024&&p.bytes%4==0,"static program proof domain");Need(result.programs.empty()||Order(result.programs.back())<Order(p),"duplicate or unordered static program proof");result.programs.push_back(p);}Need(r.at==bytes.size(),"producer trailing receipt bytes");return result;
 }
 Receipt VerifyReceipt(const std::filesystem::path&root,const std::filesystem::path&game){return VerifyReceiptAgainst(root,game,ImageDigest());}
-Receipt VerifyPreparationReceipt(const std::filesystem::path&root,const std::filesystem::path&game,const std::filesystem::path&backend){Need(backend.is_absolute()&&std::filesystem::canonical(backend)==backend,"canonical selected backend file");return VerifyReceiptAgainst(root,game,HashFile(backend,512*1024*1024));}
+Receipt VerifyPreparationReceipt(const std::filesystem::path&root,const std::filesystem::path&game,const std::filesystem::path&backend){Need(backend.is_absolute()&&std::filesystem::canonical(backend)==backend,"canonical selected backend file");auto admitted=BbBundledRuntime::AdmittedWorkerLibrarySHA256(backend);return VerifyReceiptAgainst(root,game,admitted?*admitted:HashFile(backend,512*1024*1024));}
+Receipt VerifyReplaySourceReceipt(const std::filesystem::path&root,const std::filesystem::path&game,const Digest&original_compiler){Need(Nonzero(original_compiler),"original captured compiler provenance required");return VerifyReceiptAgainst(root,game,original_compiler);}
 BbFetchCompanion::SourceRequirement SourceForReceipt(Receipt&r,const Shader::Profile&p){return Requirements(r,p);}
 bool RecordQueue::Push(BbFetchStore::Record&&r)noexcept{try{if(r.expected.attributes.size()>MaxAttributes||r.expected.attributes.capacity()>MaxAttributes||r.reads.size()>MaxAttributes||r.reads.capacity()>MaxAttributes)return false;std::unique_lock lock(mutex,std::try_to_lock);if(!lock||count==slots.size())return false;slots[(head+count)%slots.size()]=std::move(r);++count;available.store(count,std::memory_order_release);return true;}catch(...){return false;}}
 std::optional<BbFetchStore::Record>RecordQueue::Pop()noexcept{try{std::unique_lock lock(mutex,std::try_to_lock);if(!lock||!count)return{};auto r=std::move(slots[head]);slots[head].reset();head=(head+1)%slots.size();--count;available.store(count,std::memory_order_release);return r;}catch(...){return{};}}

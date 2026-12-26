@@ -6,6 +6,7 @@ that the target will execute in that context. The ordinary native recompiler
 must verify specialization, SRT and SPIR-V again under the TARGET program hash.
 """
 from pathlib import Path
+from game_module_admission import program_marker_equivalent
 import collections, copy, hashlib, json, struct
 from game_module_inputs import need, freeze_module, source_code
 from static_program_links import canonical, MAX_HEADERS
@@ -13,42 +14,6 @@ from static_program_links import canonical, MAX_HEADERS
 SUPPORTED = {'compute', 'fragment'}
 
 
-def program_marker_equivalent(expected, actual, source, target):
-    """Only the emitter's one OpString(program hash) may differ.
-
-    Neither binary is modified. All semantic instructions, other debug data,
-    result IDs and module header words must remain byte exact.
-    """
-    if (len(expected) % 4 or len(actual) % 4 or min(len(expected), len(actual)) < 20 or
-            len(expected) > 512 * 1024 or len(actual) > 512 * 1024 or source == target):
-        return False
-    a = struct.unpack('<' + 'I' * (len(expected) // 4), expected)
-    b = struct.unpack('<' + 'I' * (len(actual) // 4), actual)
-    if a[:5] != b[:5] or a[0] != 0x07230203:
-        return False
-    def marker(words):
-        if len(words) < 3 or words[0] & 65535 != 7:
-            return None
-        raw = struct.pack('<' + 'I' * (len(words) - 2), *words[2:])
-        end = raw.find(b'\0')
-        if end < 0 or any(raw[end:]):
-            return None
-        return raw[:end]
-    old = f'0x{int(source, 16):x}'.encode(); new = f'0x{int(target, 16):x}'.encode()
-    i = j = 5; changed = 0
-    while i < len(a) and j < len(b):
-        na, nb = a[i] >> 16, b[j] >> 16
-        if not na or not nb or na > len(a)-i or nb > len(b)-j:
-            return False
-        x, y = a[i:i+na], b[j:j+nb]
-        if marker(x) == old and marker(y) == new:
-            if x[1] != y[1]:
-                return False
-            changed += 1
-        elif x != y:
-            return False
-        i += na; j += nb
-    return i == len(a) and j == len(b) and changed == 1
 
 
 def header_contract(record):
@@ -80,9 +45,9 @@ def source_groups(records):
 
 
 def candidates(units, records):
-    """One deterministic real context per target; no context cartesian product."""
+    """One native module context; retain every actual full PSO using that input."""
     table, groups = source_groups(records)
-    chosen = {}
+    chosen = {};context_count=0
     for unit in units:
         if (unit['record_type'] != 'offline-pso-input' or
                 unit['execution_policy']['candidate_preparation']['policy_eligible'] is not True):
@@ -100,15 +65,23 @@ def candidates(units, records):
                 key = (target['identity']['program_hash'], target['identity']['hardware_stage'],
                        unit['profile']['reference']['sha256'])
                 rank = (stage['serialized_spec_sha256'], unit['profile']['reference']['sha256'],
-                        stage['metadata']['sha256'], identity['program_hash'])
-                item = dict(unit=unit, stage=stage, source=source, target=target)
+                        stage['metadata']['sha256'], identity['program_hash'],stage['spirv']['sha256'])
+                context=hashlib.sha256(canonical(unit).encode()).hexdigest()
+                item = dict(unit=unit, stage=stage, source=source, target=target,pipeline_contexts={context:unit})
                 if key not in chosen or rank < chosen[key][0]:
+                    context_count+=1-(len(chosen[key][1]['pipeline_contexts'])if key in chosen else 0)
                     chosen[key] = (rank, item)
+                elif rank==chosen[key][0]and context not in chosen[key][1]['pipeline_contexts']:
+                    chosen[key][1]['pipeline_contexts'][context]=unit;context_count+=1
                 need(len(chosen)<=MAX_HEADERS,'bounded static-context candidate registry')
-    return [chosen[key][1] for key in sorted(chosen)]
+                need(context_count<=MAX_HEADERS,'bounded actual full-pipeline context registry')
+    result=[]
+    for key in sorted(chosen):
+        item=chosen[key][1];item['pipeline_contexts']=[item['pipeline_contexts'][k]for k in sorted(item['pipeline_contexts'])];result.append(item)
+    return result
 
 
-def freeze(candidate, *, layout, catalog, output):
+def freeze(candidate, *, layout, catalog, output, source_products=None):
     """Reuse the original owned constructor and retain all its native gates."""
     source, target = candidate['source'], candidate['target']
     original, wanted = source['identity'], target['identity']
@@ -124,9 +97,9 @@ def freeze(candidate, *, layout, catalog, output):
     evidence = source['variants'][0]['evidence_refs'][0]
     packet = freeze_module(stage=stage, profile_reference=unit['profile']['reference'],
         layout=layout, game_root=catalog['game_root'], catalog=catalog,
-        static_identity=original, evidence=evidence, output=output)
+        static_identity=original, evidence=evidence, output=output,source_products=source_products)
     target_evidence = target['variants'][0]['evidence_refs'][0]
-    code, provenance = source_code(catalog['game_root'], catalog, wanted, target_evidence)
+    code, provenance = source_code(catalog['game_root'], catalog, wanted, target_evidence,**({'source_products':source_products}if source_products is not None else{}))
     need(code == Path(packet['code']['path']).read_bytes(), 'independent target/template code byte equality')
     packet['static_derivation'] = dict(schema=1, algorithm='exact-code-header-observed-context-v1',
         template_program_hash=original['program_hash'],
@@ -144,7 +117,7 @@ def freeze(candidate, *, layout, catalog, output):
     return packet
 
 
-def validate_derivation(packet, catalog, table):
+def validate_derivation(packet, catalog, table, *, source_products=None):
     """Reconstruct the derivation from the immutable catalogue, not its label."""
     proof = packet['static_derivation']
     need(proof['schema'] == 1 and proof['algorithm'] == 'exact-code-header-observed-context-v1' and
@@ -164,7 +137,7 @@ def validate_derivation(packet, catalog, table):
     need(source['variants'][0]['id'] == proof['template_header_variant'] and
          target['variants'][0]['id'] == proof['target_header_variant'], 'exact derivation header variants')
     code, provenance = source_code(catalog['game_root'], catalog, source['identity'],
-                                   source['variants'][0]['evidence_refs'][0])
+                                   source['variants'][0]['evidence_refs'][0],**({'source_products':source_products}if source_products is not None else{}))
     need(provenance == proof['template_source_provenance'] and
          source['identity']['code_sha256'] == target['identity']['code_sha256'] == packet['code']['sha256'] and
          code == Path(packet['code']['path']).read_bytes(), 'independent derivation source bytes')

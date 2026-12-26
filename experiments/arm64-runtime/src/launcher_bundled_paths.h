@@ -23,12 +23,28 @@ inline void Progress(const fs::path&user){
  BbSession::check(user.is_absolute()&&user==user.lexically_normal()&&user.filename()!="."&&user.filename()!=".."&&!user.filename().empty(),"invalid new progress role");
  Role(user.parent_path(),true,true);
 }
+inline void OriginalApp0(const fs::path&data,const fs::path&base_game,const fs::path&app0){
+ if(app0==base_game)return;
+ const auto name=app0.filename().string();const bool overlay=name.starts_with("mod-game-")&&name.size()>9;
+ if(overlay&&app0.parent_path()==data/"out")return;
+ const auto root=data/"arm64-runtime-work/mod-views-v1",generation=app0.parent_path();const auto id=generation.filename().string();
+ BbSession::check(overlay&&generation.parent_path()==root/"generations"&&id.size()>65&&id[64]=='-'&&
+  std::string_view(id).substr(0,64).find_first_not_of("0123456789abcdef")==std::string_view::npos,
+  "launcher app0 is neither selected game nor original merged-mod view");
+ // Exact producer namespace and sealed role only. Original source/native
+ // readers still own all content, code, ABI and mutation validation.
+ Role(data/"arm64-runtime-work",true,true);
+ for(const auto&p:{root,root/"generations",generation}){
+  Role(p,true,true);struct stat st{};BbSession::check(!lstat(p.c_str(),&st)&&!(st.st_mode&0077),"private persistent Mod view role required");
+ }
+ struct stat st{};BbSession::check(!lstat(app0.c_str(),&st)&&(st.st_mode&07777)==0500,"sealed persistent Mod view required");
+}
 inline void Inputs(const fs::path&data,const fs::path&config,const fs::path&boot,const fs::path&content,
  const fs::path&patches,const fs::path&user,const fs::path&base_game,const fs::path&app0){
  Role(data,true,true);Role(data/"out",true,true);
  BbSession::check(config==data/"bbport.ini"&&boot==data/"out/boot-linked.bin"&&content==data/"out/content.bin"&&patches==data/"out/patches.bin","launcher generated input roles disagree with selected data");
  for(const auto&p:{config,boot,content,patches})Role(p,false,true);
  Progress(user);Role(base_game,true,false);Role(app0,true,false);
- if(app0!=base_game)BbSession::check(app0.parent_path()==data/"out"&&app0.filename().string().starts_with("mod-game-")&&app0.filename().string().size()>9,"launcher app0 is neither selected game nor original merged-mod view");
+ OriginalApp0(data,base_game,app0);
 }
 }

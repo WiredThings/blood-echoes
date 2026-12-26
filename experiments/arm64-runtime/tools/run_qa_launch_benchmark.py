@@ -5,6 +5,7 @@ combat, screenshots or changes to original data are performed. The explicit
 CPU diagnostic modes are profiled and excluded from performance conclusions.
 """
 from pathlib import Path
+from contextlib import contextmanager
 import argparse,collections,csv,hashlib,json,math,os,signal,stat,statistics,struct,subprocess,sys,time
 from native_observer import NativeObserver
 from qa_memory_policy import MemoryPolicy
@@ -15,9 +16,60 @@ P=Path('/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype')
 def sha(path):
  with Path(path).open('rb')as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
 def write(path,value):Path(path).write_text(json.dumps(value,indent=2)+'\n')
+def timing_scopes(*,functional_f3=False):
+ # Describe the existing clocks; never subtract estimated menu/load time or
+ # rename end-to-end latency as cache/precompilation time.
+ scopes=dict(scene_ready=dict(
+  label='original launch entry to observed game scene, end-to-end',
+  start='sample controller monotonic start before launching the owned process',
+  end='first observed valid in-scene camera sample',
+  includes=['original launcher checks and preparation','new CPU/GPU process initialization',
+            'game menus and game loading','scripted Continue and its retry interval'],
+  excludes=['GUI startup and prior GUI checks','benchmark admission and cache setup before sample'],
+  cache_load_only=False),
+  preparation_reports=dict(label='separately reported preparation phases',
+   additive=False,includes_game_menu_or_loading=False,
+   note='Phases can be nested or concurrent; preparation is not all runtime artifact loading.'))
+ if functional_f3:
+  scopes['functional_f3_recovery']=dict(
+   label='recorded quickload API request to observed recovered scene, end-to-end',
+   start='quickload marker in actions.jsonl',
+   end='functional_f3.since after reaching the confirming phase',
+   includes=['checkpoint restore and process replacement','new CPU/GPU initialization',
+             'automatic menu continuation','game loading'],
+   excludes=['initial scene entry','quicksave before the quickload request',
+             'subsequent stable-scene observation'],
+   cache_load_only=False,physical_key_test=False)
+ return scopes
 def stop_signal(number,frame):
  # Raising enters the existing finally block, which reaps only this run's tree.
  raise InterruptedError('benchmark supervisor received signal '+str(number))
+@contextmanager
+def uninterrupted_cleanup():
+ # The outer guard can signal while the inner guard is already stopping.
+ # Finish bounded owned-process teardown and persist its result first.
+ previous={sig:signal.signal(sig,signal.SIG_IGN)for sig in(signal.SIGTERM,signal.SIGINT)}
+ try:yield
+ finally:
+  for sig,handler in previous.items():signal.signal(sig,handler)
+
+def stop_owned_processes(proc,tracked,observer):
+ if proc is None:return
+ if proc.poll()is None:
+  # Popen created this private session. Signal its whole group immediately,
+  # including children created after the last observation, before waiting.
+  try:os.killpg(proc.pid,signal.SIGTERM)
+  except ProcessLookupError:pass
+ try:proc.wait(timeout=3)
+ except subprocess.TimeoutExpired:pass
+ for sig in(signal.SIGTERM,signal.SIGKILL):
+  for pid,path in reversed(list(tracked.items())):
+   if observer.path(pid)==path:
+    try:os.kill(pid,sig)
+    except ProcessLookupError:pass
+  if sig==signal.SIGTERM:time.sleep(.3)
+ if proc.poll()is None:proc.kill();proc.wait()
+
 def scene_seen(rows):
  for row in rows[-30:]:
   try:
@@ -178,9 +230,10 @@ def admit(conditions):
   from fex_launch import component as fex_component
   cpu_component,cpu_paths=fex_component(stage);cpu_role=cpu_component['cpu']['path']
   if cpu_role not in runtime or runtime[cpu_role]!=cpu_paths['cpu']:raise ValueError('selected FEX host is not in admitted runtime roles')
-  hosts=[role for role in cpu_component['runtime_dependencies']if Path(role).name=='libbbgpu.dylib']
-  if len(hosts)!=1:raise ValueError('selected FEX needs one exact frozen host library')
-  host_role=hosts[0]
+  host=cpu_paths.get('host')
+  if host is None:raise ValueError('selected FEX needs one exact frozen host library')
+  host_role=str(host.relative_to(stage))
+  if host_role not in runtime or runtime[host_role]!=host:raise ValueError('selected FEX host is not in admitted runtime roles')
  cpu=resolve_gpu_identity(runtime[cpu_role],stage)
  if cpu['library']!=str(runtime[host_role])or cpu['library_sha256']!=hashes[host_role]:raise ValueError('CPU actual host differs')
  manifest=stage.parent/'ARM64-QA-MANIFEST.json';m=json.loads(manifest.read_text())
@@ -257,9 +310,10 @@ def admit_formal(app,source,*,project=P,bundle_loader=None,gpu_verifier=None,ide
  admitted=(bundle_loader or bundle)(stage)
  if admitted is None or admitted.stage!=stage or admitted.app!=app:raise ValueError('actual outer formal bundle admission missing')
  hashes=dict(admitted.native['frozen_runtime'])
- from fex_component import formal_roles
+ from fex_component import formal_roles,formal_bbcpu_roles
  _,fex_roles=formal_roles(stage,admitted.native,lambda name,want,limit:code_bytes(stage/name,limit=limit,expected=want)[0])
- if set(hashes)!=FORMAL_ROLES|set(fex_roles):raise ValueError('formal stage requires eight base and exact declared FEX roles')
+ _,bbcpu_roles=formal_bbcpu_roles(stage,admitted.native,lambda name,want,limit:code_bytes(stage/name,limit=limit,expected=want)[0])
+ if set(hashes)!=FORMAL_ROLES|set(fex_roles)|set(bbcpu_roles):raise ValueError('formal stage requires eight base and exact declared CPU roles')
  runtime={role:canonical(stage/role,within=stage)for role in hashes}
  parity_record=json.loads(code_bytes(stage/'SOURCE-PARITY.json')[0]);parity=parity_record['effective_sources']
  expected=dict(source['effective_scripts']);image_reuse_projection=False;reviewed_script_projections=[]
@@ -423,6 +477,7 @@ def selected_cache_mode(requested,formal_stage):
  return 'empty'if formal_stage is not None else requested or'seeded'
 
 def sample(c,case,env,command,report,root,*,startup_seconds,scene_seconds,observer,policy,protection_start,functional_f3=False,track_tool_memory=False,bbcpu_diagnostic=False,fex_diagnostic=False,present_diagnostic=False):
+ report['timing_scopes']=timing_scopes(functional_f3=functional_f3)
  from qa_launch_clone import inventory_savedata
  from qa_f3_contract import F3Check,NewLogLines
  f3=F3Check()if functional_f3 else None
@@ -453,18 +508,7 @@ def sample(c,case,env,command,report,root,*,startup_seconds,scene_seconds,observ
     rows[pid]=(pid,ppid,path);tracked[pid]=path
     if pid!=parent and pid not in seen:pending.append(pid)
   return list(rows.values())
- def stop():
-  if proc is None:return
-  if proc.poll()is None:proc.terminate()
-  try:proc.wait(timeout=3)
-  except subprocess.TimeoutExpired:pass
-  for sig in(signal.SIGTERM,signal.SIGKILL):
-   for pid,path in reversed(list(tracked.items())):
-    if observer.path(pid)==path:
-     try:os.kill(pid,sig)
-     except ProcessLookupError:pass
-   if sig==signal.SIGTERM:time.sleep(.3)
-  if proc.poll()is None:proc.kill();proc.wait()
+ def stop():stop_owned_processes(proc,tracked,observer)
  try:
   if frames.exists():raise ValueError('old frame log was not archived before new run')
   with(root/'console.log').open('w')as log,(root/'samples.jsonl').open('w')as sample_log:
@@ -516,38 +560,40 @@ def sample(c,case,env,command,report,root,*,startup_seconds,scene_seconds,observ
  except BaseException as error:
   report['error']=str(error)[:512];reason=reason or 'driver exception';raise
  finally:
-  measurement_end=time.monotonic()-started
-  try:
-   if diagnostic is not None:report['cpu_diagnostic']=diagnostic.finish()
-  finally:
-   input_('');stop()
-  after=observer.system()
-  source_same=inventory_savedata(c['user_root']/'savedata')==case['source_save_manifest']
-  report.update(status=('functional-checked'if f3 is not None else'sampled')if reason in('scene sample completed','functional F3 completed')and source_same else'incomplete',stop=reason,process_exit=proc.returncode if proc else None,seconds=time.monotonic()-started,scene_ready=ready,before=before,after=after,peak_pressure=peak_pressure,swap_growth_mib=after['swap_mib']-before['swap_mib'],source_save_unchanged=source_same,memory_policy=MemoryPolicy.MANIFEST)
-  if f3 is not None:report['functional_f3']={**vars(f3),'scripted_api_not_physical_key_test':True}
-  if report['status']=='sampled':
+  with uninterrupted_cleanup():
+   measurement_end=time.monotonic()-started
    try:
-    observed=progress.summary(measurement_end)
-    report['scene_sample']=scene_summary(frames,samples,ready,scene_seconds,frame_progress=observed)
-   except ValueError as error:report.update(status='incomplete',error=str(error))
-  if track_tool_memory:
-   try:report['tool_memory']=tool_memory_summary(root/'samples.jsonl',ready)
-   except(ValueError,KeyError,TypeError)as error:report.update(status='incomplete',tool_memory_error=str(error))
-  report['qualification']=('Original normal Play and original offline F3 supervisor; isolated scripted quicksave/quickload API, not a physical keyboard test. No FPS/performance or full visual/network conclusion.'if f3 is not None else'Original Swift frozen conditions; Continue only. Scene camera is not full gameplay/visual/network/F3 acceptance. Telemetry has overhead; combined footprints may double-count shared memory. No matched old/new performance or sustained-memory conclusion.')
-  if diagnostic is not None:
-   report.update(performance_sample=False,profiler=True,qualification='CPU attribution only: stack sampling and optional bbcpu target counters perturb timing. Not an unprofiled FPS/memory comparison or full game acceptance.')
-   if not report['cpu_diagnostic'].get('complete'):report.update(status='incomplete',error='CPU diagnostic sample incomplete')
-  if present_diagnostic:
-   from qa_present_diagnostics import summarize
-   report.update(performance_sample=False,diagnostic_only=True,profiler=False)
-   try:
-    report['present_diagnostic']=summarize(case['data_root']/'out/last-run.log')
-    if not report['present_diagnostic']['complete']:report.update(status='incomplete',error='presentation diagnostic incomplete or overflow')
-   except(ValueError,OSError)as error:report.update(status='incomplete',error=str(error))
-  if c.get('execution_code_admission')is not None:
-   sealed=finish_app_seal(report,c['execution_code_admission']);report.clear();report.update(sealed)
-  if frames.exists():os.replace(frames,root/'frames.csv')
-  write(root/'result.json',report);print(json.dumps({k:v for k,v in report.items()if k not in('native_identity','qualification')},indent=2),flush=True)
+    if diagnostic is not None:report['cpu_diagnostic']=diagnostic.finish()
+   finally:
+    try:input_('')
+    finally:stop()
+   after=observer.system()
+   source_same=inventory_savedata(c['user_root']/'savedata')==case['source_save_manifest']
+   report.update(status=('functional-checked'if f3 is not None else'sampled')if reason in('scene sample completed','functional F3 completed')and source_same else'incomplete',stop=reason,process_exit=proc.returncode if proc else None,seconds=time.monotonic()-started,scene_ready=ready,before=before,after=after,peak_pressure=peak_pressure,swap_growth_mib=after['swap_mib']-before['swap_mib'],source_save_unchanged=source_same,memory_policy=MemoryPolicy.MANIFEST)
+   if f3 is not None:report['functional_f3']={**vars(f3),'scripted_api_not_physical_key_test':True}
+   if report['status']=='sampled':
+    try:
+     observed=progress.summary(measurement_end)
+     report['scene_sample']=scene_summary(frames,samples,ready,scene_seconds,frame_progress=observed)
+    except ValueError as error:report.update(status='incomplete',error=str(error))
+   if track_tool_memory:
+    try:report['tool_memory']=tool_memory_summary(root/'samples.jsonl',ready)
+    except(ValueError,KeyError,TypeError)as error:report.update(status='incomplete',tool_memory_error=str(error))
+   report['qualification']=('Original normal Play and original offline F3 supervisor; isolated scripted quicksave/quickload API, not a physical keyboard test. No FPS/performance or full visual/network conclusion.'if f3 is not None else'Original Swift frozen conditions; Continue only. Scene camera is not full gameplay/visual/network/F3 acceptance. Telemetry has overhead; combined footprints may double-count shared memory. No matched old/new performance or sustained-memory conclusion.')
+   if diagnostic is not None:
+    report.update(performance_sample=False,profiler=True,qualification='CPU attribution only: stack sampling and optional bbcpu target counters perturb timing. Not an unprofiled FPS/memory comparison or full game acceptance.')
+    if not report['cpu_diagnostic'].get('complete'):report.update(status='incomplete',error='CPU diagnostic sample incomplete')
+   if present_diagnostic:
+    from qa_present_diagnostics import summarize
+    report.update(performance_sample=False,diagnostic_only=True,profiler=False)
+    try:
+     report['present_diagnostic']=summarize(case['data_root']/'out/last-run.log')
+     if not report['present_diagnostic']['complete']:report.update(status='incomplete',error='presentation diagnostic incomplete or overflow')
+    except(ValueError,OSError)as error:report.update(status='incomplete',error=str(error))
+   if c.get('execution_code_admission')is not None:
+    sealed=finish_app_seal(report,c['execution_code_admission']);report.clear();report.update(sealed)
+   if frames.exists():os.replace(frames,root/'frames.csv')
+   write(root/'result.json',report);print(json.dumps({k:v for k,v in report.items()if k not in('native_identity','qualification')},indent=2),flush=True)
  return report
 
 def main():
@@ -562,7 +608,7 @@ def main():
  c=load(a.receipt,stage=a.stage,project=P);require_no_games()
  selected_code=execution_request(a.formal_stage,a.reference_stage,functional_f3=a.functional_f3)
  a.cache_mode=selected_cache_mode(a.cache_mode,selected_code)
- status=subprocess.run(['/Users/k.d./.local/bin/cua-driver','status'],capture_output=True,text=True,timeout=10)
+ status=subprocess.run([str(Path.home()/'.local/bin/cua-driver'),'status'],capture_output=True,text=True,timeout=10)
  assert 'daemon is not running'in(status.stdout+status.stderr).lower(),'Cua must be stopped'
  native,cache_admission=admit(c)
  formal=admit_formal(a.formal_stage,c)if a.formal_stage is not None else None

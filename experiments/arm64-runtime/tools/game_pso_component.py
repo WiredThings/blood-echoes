@@ -18,6 +18,42 @@ def sha(p,*,owner=None):
 def relative(root,rel):
  p=Path(rel);need(not p.is_absolute()and '..'not in p.parts and str(p)==rel,'component relative path');return root/p
 
+def _module_linkage_manifest(component,runtime_profile,stage):
+ from gpu_candidate_identity import module_worker_linkage
+ declared=module_worker_linkage(component)
+ if runtime_profile is not None:
+  native=runtime_profile.bundle.native
+ elif declared is not None and stage is not None:
+  from bbcpu_launch import private,read
+  native=read(private(stage)/'NATIVE-METAL.json')
+  need(native.get('schema')==1 and native.get('production')is False and native.get('game_runtime')=='arm64',
+       'detached QA worker requires an isolated dual-CPU native manifest')
+ else:
+  native={}
+ need(declared==module_worker_linkage(native),'module worker linkage differs from the admitted native manifest')
+ return declared,native
+
+def module_linkage(component,runtime_profile,*,stage=None):
+ return _module_linkage_manifest(component,runtime_profile,stage)[0]
+
+def pso_linkage(component,runtime_profile):
+ from gpu_candidate_identity import pso_worker_linkage
+ linkage=pso_worker_linkage(component)
+ native=runtime_profile.bundle.native if runtime_profile is not None else {}
+ need(linkage==pso_worker_linkage(native),'PSO worker linkage differs from the admitted native manifest')
+ need(linkage is None or component.get('native_compilation_domains')is not None,
+      'detached PSO worker requires a normal compiler witness')
+ return linkage
+
+def module_worker_identity(target,stage,component,*,runtime_profile=None,resolver=None):
+ linkage,native=_module_linkage_manifest(component,runtime_profile,stage)
+ if linkage is not None:
+  from gpu_candidate_identity import identify_static_module
+  return identify_static_module(target,stage,native['frozen_runtime'])
+ if resolver is None and runtime_profile is not None:return runtime_profile.native_identity(target)
+ from warm_archive_manifest import resolve_gpu_identity
+ return (resolver or resolve_gpu_identity)(target,stage,**({'code_owners':(0,os.getuid())}if runtime_profile is not None else{}))
+
 def runtime_layout_bytes(layout):
  """Retain ABI/proof fields, excluding developer-only Writer fixture paths.
 
@@ -232,6 +268,9 @@ def prepare_inputs(stage,component,library,*,rewrite,admission_root):
  if m.get('automatic_capture_schema')is not None:
   need(m['automatic_capture_schema']==1,'unknown automatic capture schema')
   frozen['automatic_capture_schema']=1
+ if m.get('metal_library_container_schema')is not None:
+  need(m['metal_library_container_schema']==1,'unknown Metal library container schema')
+  frozen['metal_library_container_schema']=1
  identities={str(path.relative_to(stage)):sha(path)for path in [worker,library,dst,*([stage/frozen['module_consumer']]if'module_consumer'in frozen else[]),*(path for path in headers.rglob('*')if path.is_file())]}
  return dict(candidate_schema=1,kind='blood-echoes-prepared-component-inputs',stage=str(stage),component=frozen,
              copied_sha256=identities,capability_queried=False,component_published=False)
@@ -258,6 +297,7 @@ def finalize_inputs(stage,candidate,*,admission_root,runtime_profile=None,produc
  stage=Path(stage).resolve(strict=True);need(type(production)is bool,'explicit component profile')
  need(not os.path.lexists(stage/'GAME-PSO-COMPONENT.json'),'refuse overwriting a published component')
  frozen=_prepared_candidate(stage,candidate)
+ frozen.pop('catalogue_scoped_source_schema',None) # Publish only the actual relocated worker capability.
  if production:
   from launcher_runtime_profile import PackagingCapabilityProfile
   need(isinstance(runtime_profile,PackagingCapabilityProfile),'formal finalization requires a packaging-only capability profile')
@@ -267,11 +307,27 @@ def finalize_inputs(stage,candidate,*,admission_root,runtime_profile=None,produc
   for name in('worker','library','module_consumer'):
    need(admitted.native['frozen_runtime'][frozen[name]]==frozen[name+'_sha256'],'final component differs from actual frozen bundle')
  else:need(runtime_profile is None,'old QA finalization retains its original Shared scalar path')
+ linkage=module_linkage(frozen,runtime_profile)
+ worker_linkage=pso_linkage(frozen,runtime_profile)
+ need(linkage is None or frozen.get('native_compilation_domains')is not None,'detached module requires a normal compiler witness')
  from warm_archive_manifest import resolve_gpu_identity
  code_args={'code_owners':(0,os.getuid())}if production else{}
  for name in('worker','module_consumer'):
   if name not in frozen:continue
-  actual=resolve_gpu_identity(relative(stage,frozen[name]),stage,**code_args)
+  if name=='module_consumer'and linkage is not None:
+   module_worker_identity(relative(stage,frozen[name]),stage,frozen,runtime_profile=runtime_profile)
+   from launcher_game_modules import _capability
+   capabilities=_capability(dict(frozen,module_consumer=relative(stage,frozen[name])),admission_root,
+       require_companion=True,runtime_profile=runtime_profile)
+   projection=capabilities.get('catalogue_scoped_source_schema')
+   if projection is not None:
+    need(type(projection)is int and projection==1,'unknown actual catalogue projection capability')
+    exports=subprocess.check_output(['/usr/bin/nm','-gUj',str(relative(stage,frozen[name]))],text=True,timeout=10).splitlines()
+    need('_bb_catalogue_scoped_source_v1'in exports,'relocated module worker projection marker missing')
+    frozen['catalogue_scoped_source_schema']=projection
+   continue
+  target=relative(stage,frozen[name])
+  actual=runtime_profile.native_identity(target)if name=='worker'and worker_linkage is not None else resolve_gpu_identity(target,stage,**code_args)
   need(actual['library']==str(relative(stage,frozen['library']))and actual['library_sha256']==frozen['library_sha256'],'final copied consumer actual DSO edge differs')
  capability=fixed_helper_capability(relative(stage,frozen['worker']),admission_root,runner=capability_runner,runtime_profile=runtime_profile)
  need(not production or capability==2,'formal component requires the actual fixed helper schema2 query')
@@ -289,16 +345,27 @@ def freeze_inputs(stage,component,library,*,rewrite,admission_root):
  candidate=prepare_inputs(stage,component,library,rewrite=rewrite,admission_root=admission_root)
  return finalize_inputs(stage,candidate,admission_root=admission_root)
 
-def load(stage,*,runtime_profile=None):
+def load(stage,*,runtime_profile=None,verify_module_worker=True):
  stage=Path(stage).resolve(strict=True);path=stage/'GAME-PSO-COMPONENT.json'
- if not path.exists():return None
+ if not path.exists():
+  pso_linkage({},runtime_profile)
+  return None
  code_args={'code_owners':(0,os.getuid())}if runtime_profile is not None else{}
  if runtime_profile is not None:need(runtime_profile.bundle.stage==stage,'formal component scope stage')
  raw,_=checked_bytes(path,**code_args);m=json.loads(raw)
  need(m['schema']==1 and m['kind']=='blood-echoes-game-pso-component'and m['enabled']is True and m['production']is (runtime_profile is not None),'invalid preparation component')
+ linkage=module_linkage(m,runtime_profile,stage=stage)
+ pso_linkage(m,runtime_profile)
+ need(linkage is None or m.get('native_compilation_domains')is not None,'detached module requires a normal compiler witness')
  if runtime_profile is not None:
   for key,value in dict(worker='bin/game-pso-preparer',module_consumer='bin/game-module-preparer',library='bin/gpu-metal-arm64/libbbgpu.dylib',layout='native-runtime-inputs/layout.json',source_root='native-runtime-inputs/layout-source').items():
    need(m.get(key)==value,'formal component role mismatch: '+key)
+  if runtime_profile.bundle.local.get('final_component_verified')is True:
+   need(m.get('catalogue_scoped_source_schema')==runtime_profile.bundle.local.get('catalogue_scoped_source_schema'),
+        'catalogue projection differs from the verified package capability')
+ projection=m.get('catalogue_scoped_source_schema')
+ need(projection is None or type(projection)is int and projection==1 and linkage is not None,
+      'invalid catalogue projection component capability')
  def code_sha(p):
   if runtime_profile is not None:
    from launcher_runtime_profile import code_bytes
@@ -319,14 +386,23 @@ def load(stage,*,runtime_profile=None):
   need(module==module.resolve(strict=True)and module.is_relative_to(stage),'linked/outside module consumer')
   need(HEX.fullmatch(m['module_consumer_sha256'])and code_sha(module)==m['module_consumer_sha256'],
        'packaged module consumer changed')
-  edge=runtime_profile.native_identity(module)if runtime_profile is not None else resolve_gpu_identity(module,stage,**code_args)
-  need(edge['library']==str(result['library'])and edge['library_sha256']==result['library_sha256'],
-       'packaged module consumer actual GPU mismatch')
+  if verify_module_worker or runtime_profile is None or linkage is None:
+   edge=module_worker_identity(module,stage,m,runtime_profile=runtime_profile)
+   if linkage is None:
+    need(edge['library']==str(result['library'])and edge['library_sha256']==result['library_sha256'],
+         'packaged module consumer actual GPU mismatch')
   need(m.get('coherent_renderer')is True and m.get('diagnostic_only')is False,'invalid module producer type')
   result.update(module_consumer=module,backend_root=stage)
- if m.get('automatic_capture_schema')is not None:
-  need(m['automatic_capture_schema']==1,'unknown packaged capture schema')
+ if m.get('automatic_capture_schema')is not None or m.get('metal_library_container_schema')is not None:
+  if m.get('automatic_capture_schema')is not None:need(m['automatic_capture_schema']==1,'unknown packaged capture schema')
+  if m.get('metal_library_container_schema')is not None:need(m['metal_library_container_schema']==1,'unknown packaged Metal library container schema')
   exports=subprocess.check_output(['/usr/bin/nm','-gjU',str(result['library'])],text=True,timeout=10).splitlines()
-  need('_bb_fetch_companion_configure_v1'in exports,'packaged capture capability is not compiled in')
-  need(code_sha(result['library'])==result['library_sha256'],'capture library changed during capability check')
+  if m.get('automatic_capture_schema')is not None:need('_bb_fetch_companion_configure_v1'in exports,'packaged capture capability is not compiled in')
+  if m.get('metal_library_container_schema')is not None:need('_bb_metal_library_container_schema_v1'in exports,'packaged Metal library container capability is not compiled in')
+  need(code_sha(result['library'])==result['library_sha256'],'library changed during capability check')
+ if m.get('native_compilation_domains')is not None:
+  from compilation_domains import native_domains
+  from game_pso_progress_identity import layout_abi_identity
+  native_domains(m['native_compilation_domains'],library=result['library_sha256'],worker=result['worker_sha256'],
+   module=result['module_consumer_sha256'],abi=layout_abi_identity(result['native_layout']))
  return result

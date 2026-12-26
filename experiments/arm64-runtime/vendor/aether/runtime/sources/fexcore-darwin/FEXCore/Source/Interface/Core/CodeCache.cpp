@@ -234,6 +234,21 @@ void CodeMapWriter::AppendBlock(const FEXCore::ExecutableFileSectionInfo& Sectio
   // Register the actual code block
   CodeMap::Entry DataEntry {SectionInfo.FileInfo.FileId, static_cast<uint32_t>(BlockEntry)};
   AppendData(std::as_bytes(std::span {&DataEntry, 1}));
+
+  // Preserve a useful complete prefix even if a short game session exits by
+  // signal, without writing each JIT block. A newly registered library also
+  // closes a possible concurrent block-before-library observation interval.
+  const auto Block = RecordedBlocks.fetch_add(1, std::memory_order_relaxed);
+  if (NewLibraryLoad || Block % 64 == 0) {
+    std::unique_lock Lock {Mutex};
+    const auto Offset = BufferOffset.load();
+    // An overflow reservation may exceed the buffer while its responsible
+    // flusher is waiting for this lock. Only that original path knows the last
+    // in-bounds offset; let it flush rather than reading beyond the buffer.
+    if (Offset && Offset <= Buffer.size()) {
+      Flush(Offset, Lock);
+    }
+  }
 }
 
 void CodeMapWriter::AppendLibraryLoad(const FEXCore::ExecutableFileInfo& FileInfo) {

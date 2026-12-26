@@ -18,13 +18,19 @@ extension LauncherModel {
         else { cloudSaveStatus = ""; cloudSaveConflicts = [] }
     }
 
-    func synchronizeCloudSaves(choice: CloudSaveChoice? = nil, then: (() -> Void)? = nil) {
+    func synchronizeCloudSaves(choice: CloudSaveChoice? = nil,
+                               selectionChanged: (() -> Void)? = nil, then: (() -> Void)? = nil) {
         guard prefs.cloudSaves else { then?(); return }
         let store = saveStore
         let cloud = CloudSaves(store: store, root: cloudSaveRoot)
         var outcome: Result<CloudSaveResult, Error>?
         cloudSaveStatus = L10n.key("Checking iCloud saves…")
-        runSaveOperation({ outcome = Result { try store.locked { try cloud.synchronize(choice: choice) } } }) { [weak self] in
+        runSaveOperation({ outcome = Result { try store.locked { try cloud.synchronize(choice: choice) } } },
+                         selectionChanged: { [weak self] in
+            self?.cloudSaveStatus = ""
+            self?.cloudSaveConflicts = []
+            selectionChanged?()
+        }) { [weak self] in
             guard let self, let outcome else { return }
             switch outcome {
             case .success(let result):

@@ -10,6 +10,7 @@ from game_pso_candidates import cache_records
 from game_pso_owned_audit import checked_bytes,load_canonical_layout
 from game_pso_progress_identity import input_identity,layout_abi_identity
 from game_module_inputs import freeze_module,need
+from geometry_packet_admission import require_geometry,verify_receipt,verify_stage_binding
 from owned_geometry_inputs import freeze_geometry
 from static_program_links import rows,lookup_table
 from prepare_game_psos import new_bytes,dyld_gpu_image,verify_loaded_gpu,wait_owned_worker
@@ -40,23 +41,6 @@ def module_identity(unit,stage,abi):
   spirv=stage['spirv']['sha256'],spec=stage['serialized_spec_sha256'],logical=stage['logical_stage'],
   hardware=stage['hardware_stage'],program=stage['program_hash'],permutation=stage['cache_local_permutation'],
   permutation_hash=stage['permutation_hash'],serialization_abi=abi))
-def require_geometry(unit,layout):
- input_identity(unit);cache=Path(unit['namespace']['cache']);stages=unit['stages']
- need(unit['key']['decoded']['kind']=='graphics','GS graphics key required')
- names={s['logical_stage']for s in stages};need(names in ({'vertex','geometry'},{'vertex','geometry','fragment'}),'complete ES/GS/FS set')
- need(len(stages)==len(names),'no duplicate stage');source_profile_key(unit,layout)
- for s in stages:
-  need(Path(s['metadata']['path']).parent==cache and Path(s['spirv']['path']).parent==cache,'all stages in one actual cache')
-  need((s['logical_stage'],s['hardware_stage'])in(('vertex','export'),('vertex','vertex'),('geometry','geometry'),('fragment','fragment')),'supported GS stage pair')
- need(Path(unit['profile']['reference']['path']).parent==cache,'one actual profile')
- refs=[unit['profile']['reference'],unit['key']['reference']]
- for s in stages:refs.extend((s['metadata'],s['spirv']))
- need(sum(r['bytes']for r in refs)<=16*1024*1024,'bounded complete GS read set')
- canonical=[];seen=set()
- for r in refs:
-  path=Path(r['path']);need(path.parent==cache and path.name==r['name']and path not in seen,'one unique actual cache read set');seen.add(path)
-  raw,_=checked_bytes(path,expected=r['sha256']);need(len(raw)==r['bytes'],'complete GS input extent');canonical.append({k:r[k]for k in('path','name','bytes','sha256')})
- need(digest(canonical)==unit['execution_policy']['candidate_preparation']['frozen_input_set_identity'],'exact GS source read-set identity')
 
 def plan(*,project,cache_list,gaps,layout,catalog,static_index,output,check=lambda:None,
          cache_reader=cache_records,geometry_freezer=freeze_geometry,module_freezer=freeze_module):
@@ -100,20 +84,7 @@ def plan(*,project,cache_list,gaps,layout,catalog,static_index,output,check=lamb
   inputs=dict(cache_list_sha256=file_sha(cache_list),gaps_sha256=file_sha(gaps),catalog=str(Path(catalog)),catalog_sha256=file_sha(catalog),static_index_sha256=file_sha(static_index)),native_modules_run=False,native_PSOs_ready=False,old_GS_gate_changed=False,GPU_started=False,game_started=False,formal_data_modified=False)
  save(out/'plan.json',result);return result
 
-def verify_receipt(packet,receipt,packet_sha):
- need(receipt.get('module_retranslation_schema')==1 and type(receipt.get('module_retranslation_schema'))is int,'new exact module receipt required')
- need(receipt.get('status')=='completed'and receipt.get('candidate_only')is True,'successful owned module receipt')
- for k in('runtime_cache_import_allowed','gpu_started','native_info_srt_deserialized','old_walker_executed','guest_memory_read'):need(receipt.get(k)is False,'native receipt forbidden state')
- for k in('expected_spirv_equal','current_generated_srt_verified','unknown_program_base_rejected_before_use'):need(receipt.get(k)is True,'full module equivalence proof')
- for k,v in dict(input_packet_sha256=packet_sha,input_code_sha256=packet['code']['sha256'],input_spec_sha256=packet['spec']['sha256'],input_profile_sha256=packet['profile']['sha256'],spirv_sha256=packet['expected_spirv']['sha256'],program_hash=packet['program_hash'],hardware_stage=packet['hardware_stage'],logical_stage=packet['logical_stage'],source_provenance=packet['source_provenance']).items():need(receipt.get(k)==v,'receipt exact binding: '+k)
- if packet['hardware_stage']=='geometry':
-  need(receipt.get('owned_geometry_copy_rebound')is True and type(receipt.get('geometry_copy_bytes'))is int and receipt.get('geometry_copy_bytes')==packet['gs_copy']['code']['bytes']and receipt.get('gs_copy_sha256')==packet['gs_copy']['code']['sha256']and receipt.get('gs_copy_source_provenance')==packet['gs_copy']['source_provenance'],'owned copy receipt binding')
 
-def verify_stage_binding(unit,s,m):
- need((m['program_hash'],m['hardware_stage'],m['logical_stage'],m['profile']['sha256'],m['expected_spirv']['sha256'])==(s['program_hash'],s['hardware_stage'],s['logical_stage'],unit['profile']['reference']['sha256'],s['spirv']['sha256']),'one actual cache/profile/stage module association')
- need(m['source_metadata']['sha256']==s['metadata']['sha256'],'one exact original stage metadata')
- if s['hardware_stage']=='geometry':need(m['spec_rebinding']['original_spec_sha256']==s['serialized_spec_sha256'],'one exact original GS specialization')
- else:need(m['spec']['sha256']==s['serialized_spec_sha256'],'one exact ordinary specialization')
 
 def require_plan(p):
  need(p.get('schema')==1 and p.get('kind')=='owned-gcn-geometry-pso-plan','independent GS plan schema required')

@@ -16,6 +16,7 @@ _CODE_MEMO_MAX=256
 _code_memo=OrderedDict()
 _code_memo_lock=RLock()
 _code_work=dict(hash_reads=0,hash_bytes=0,metadata_digest_hits=0)
+_CODE_ADMISSION=object()
 
 def _code_stamp(s):
     return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,
@@ -77,6 +78,17 @@ def owned_dir(path,*,create=False):
     need(stat.S_ISDIR(s.st_mode)and s.st_uid==os.getuid(),'owned data directory required')
     return p
 
+def original_app0(data,base,app0):
+    """Original temporary or sealed persistent Mod role, not content authority."""
+    if app0==base or(app0.parent==data/'out'and app0.name.startswith('mod-game-')and len(app0.name)>9):return
+    root=data/WORK/'mod-views-v1';generation=app0.parent
+    need(generation.parent==root/'generations'and re.fullmatch(r'[0-9a-f]{64}-.+',generation.name)is not None
+         and app0.name.startswith('mod-game-')and len(app0.name)>9,'formal original app0 role mismatch')
+    need(not owned_dir(data/WORK).stat().st_mode&0o022,'private persistent Mod work role required')
+    for p in(root,root/'generations',generation):
+        need(not owned_dir(p).stat().st_mode&0o077,'private persistent Mod view role required')
+    need(stat.S_IMODE(app0.stat().st_mode)==0o500,'sealed persistent Mod view required')
+
 def _relative(root,value):
     p=Path(value);need(not p.is_absolute()and '..'not in p.parts and str(p)==value,'bundled relative role')
     result=root/p;need(result==result.resolve(strict=True)and result.is_relative_to(root),'bundled role escaped')
@@ -89,6 +101,7 @@ class Bundle:
     native:dict
     local:dict
     validation_work:dict=None
+    _admission:object=field(default=None,repr=False,compare=False)
 
 def bundle(stage,*,registration_root=None):
     if stage is None:return None
@@ -100,7 +113,7 @@ def bundle(stage,*,registration_root=None):
     native_raw,native_id=code_bytes(root/'NATIVE-METAL.json');native=json.loads(native_raw)
     local_raw,local_id=code_bytes(root/'ARM64-LOCAL-PREPARATION.json');local=json.loads(local_raw)
     parity_raw,parity_id=code_bytes(root/'SOURCE-PARITY.json');parity=json.loads(parity_raw)['effective_sources']
-    need(native.get('schema')==1 and native.get('game_runtime')=='fex-arm64'and native.get('production')is True,'formal runtime profile required')
+    need(native.get('schema')==1 and native.get('game_runtime')in('fex-arm64','arm64')and native.get('production')is True,'formal runtime profile required')
     need(local.get('schema')==1 and local.get('production')is True,'formal local preparation profile')
     closure=None
     if registration_root is not None:
@@ -121,8 +134,14 @@ def bundle(stage,*,registration_root=None):
         raw,_=code_bytes(_relative(root,'native-runtime-tools/'+name),expected=want)
         helper=types.ModuleType('_admitted_fex_component');exec(compile(raw,name,'exec'),helper.__dict__)
         _,fex_roles=helper.formal_roles(root,native,lambda name,want,limit:code_bytes(_relative(root,name),limit=limit,expected=want)[0])
-    frozen=native['frozen_runtime'];allowed=set(ROLES)|{'bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal','bin/gpu-net/libbbnet.dylib'}|set(fex_roles)
-    need(isinstance(frozen,dict)and set(ROLES)<=set(frozen)<=allowed and len(frozen)<=64,'complete declared formal runtime roles')
+    bbcpu_roles={}
+    if native.get('game_runtime')=='arm64':
+        need(bool(fex_roles),'dual CPU package requires automatic FEX component')
+        bbcpu_doc,bbcpu_roles=helper.formal_bbcpu_roles(root,native,lambda name,want,limit:code_bytes(_relative(root,name),limit=limit,expected=want)[0])
+        for name,want in bbcpu_doc['producer_files'].items():verify(root,'bbcpu-producer/'+name,want,4*1024*1024)
+        for name,want in bbcpu_doc['dependency_headers'].items():verify(root,name,want,4*1024*1024)
+    frozen=native['frozen_runtime'];allowed=set(ROLES)|{'bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal','bin/gpu-net/libbbnet.dylib'}|set(fex_roles)|set(bbcpu_roles)
+    need(isinstance(frozen,dict)and set(ROLES)<=set(frozen)<=allowed and len(frozen)<=128,'complete declared formal runtime roles')
     for role,want in frozen.items():
         need(isinstance(want,str)and re.fullmatch('[0-9a-f]{64}',want)is not None,'formal runtime digest shape')
         verify(root,role,want,512*1024*1024)
@@ -135,7 +154,22 @@ def bundle(stage,*,registration_root=None):
     verify(root,'tools/macos/local_metal_startup.py',local['startup_bootstrap_sha256'])
     need(set(parity)==set(ORIGINAL_SCRIPTS),'formal original script set')
     for name,want in parity.items():verify(root,name,want,4*1024*1024)
-    return Bundle(root,app,native,local,closure.finish()if closure is not None else None)
+    return Bundle(root,app,native,local,closure.finish()if closure is not None else None,_CODE_ADMISSION)
+
+
+def code_bundle(stage,environment):
+    """Admit code before importing the rest of the frozen tool closure."""
+    def registration():return owned_dir(owned_dir(environment['BB_DATA_DIR'])/WORK,create=True)/'code-registration'
+    return bundle(stage,registration_root=registration)
+
+
+def checked_bundle(admitted,stage):
+    """Pass an actual admission within this interpreter, never a saved claim."""
+    root=Path(stage).absolute()
+    need(isinstance(admitted,Bundle)and admitted._admission is _CODE_ADMISSION and
+         root==root.resolve(strict=True)==admitted.stage and admitted.app==root.parent.parent.parent,
+         'same-process admitted code bundle required')
+    return admitted
 
 @dataclass(frozen=True)
 class PackagingCapabilityProfile:
@@ -149,7 +183,9 @@ class PackagingCapabilityProfile:
         need(current is not None and current.app==self.bundle.app and current.native==self.bundle.native and current.local==self.bundle.local,'packaging bundle code identity changed')
         from fex_component import formal_roles
         _,fex_roles=formal_roles(current.stage,current.native,lambda name,want,limit:code_bytes(_relative(current.stage,name),limit=limit,expected=want)[0])
-        need(set(current.native['frozen_runtime'])==set(ROLES)|{'bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal','bin/gpu-net/libbbnet.dylib'}|set(fex_roles),'packaging requires actual frozen runtime roles')
+        from fex_component import formal_bbcpu_roles
+        _,bbcpu_roles=formal_bbcpu_roles(current.stage,current.native,lambda name,want,limit:code_bytes(_relative(current.stage,name),limit=limit,expected=want)[0])
+        need(set(current.native['frozen_runtime'])==set(ROLES)|{'bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal','bin/gpu-net/libbbnet.dylib'}|set(fex_roles)|set(bbcpu_roles),'packaging requires actual frozen runtime roles')
         root=owned_dir(self.data_root);info=root.stat()
         need((info.st_dev,info.st_ino,info.st_uid,stat.S_IMODE(info.st_mode))==self._data_identity and stat.S_IMODE(info.st_mode)==0o700,'packaging capability data root replaced or changed')
         return current
@@ -163,12 +199,17 @@ class PackagingCapabilityProfile:
     def native_identity(self,target):
         """Verify actual frozen code without acquiring a game/runtime data scope."""
         from warm_archive_manifest import resolve_gpu_identity_full
+        from gpu_candidate_identity import PSO_ROLE,identify_static_pso,pso_worker_linkage
         current=self.revalidate();root=current.stage;target=Path(target).absolute()
         frozen=current.native['frozen_runtime'];library=root/'bin/gpu-metal-arm64/libbbgpu.dylib'
         need(target.is_relative_to(root),'packaging native target outside admitted code')
         role=str(target.relative_to(root))
         need(role in frozen,'packaging native target is not a frozen role')
         need(target==target.resolve(strict=True),'canonical packaging native target required')
+        if role==PSO_ROLE and pso_worker_linkage(current.native) is not None:
+            identity=identify_static_pso(target,root,frozen)
+            self.revalidate()
+            return identity
         code_bytes(target,limit=512*1024*1024,expected=frozen[role],content=False)
         identity=resolve_gpu_identity_full(target,root,code_owners=(0,os.getuid()))
         need(identity.get('target')==str(target) and identity.get('target_sha256')==frozen[role]
@@ -210,6 +251,9 @@ class RuntimeProfile:
 
     def native_identity(self,target):
         from code_registration import native_gpu_identity
+        from gpu_candidate_identity import PSO_ROLE,bound_static_pso,pso_worker_linkage
+        if Path(target).absolute()==self.bundle.stage/PSO_ROLE and pso_worker_linkage(self.bundle.native) is not None:
+            return bound_static_pso(target,self.bundle.stage,self.bundle.native['frozen_runtime'])
         return native_gpu_identity(target,self.bundle.stage,self)
 
     def archive_manifest(self,**values):
@@ -229,7 +273,32 @@ class RuntimeProfile:
                 need(role in self.bundle.native['frozen_runtime'],'translator frozen code role')
                 row=code_bytes(code,limit=512*1024*1024,expected=self.bundle.native['frozen_runtime'][role],content=False)[1];sha,size=row['sha256'],row['bytes']
             return dict(sha256=sha,bytes=size)
-        result=make_manifest(**values,identity_reader=identity);hashes.publish();self.preparation_work['final_input_digests']=hashes.report();return result
+        domains=self.compilation_domains()
+        result=make_manifest(**values,identity_reader=identity,**({'native_domains':domains}if domains is not None else{}));hashes.publish();self.preparation_work['final_input_digests']=hashes.report();return result
+
+    def compilation_domains(self):
+        """Compact package-time witness; actual code admission stays separate."""
+        from game_pso_component import module_linkage,pso_linkage
+        path=self.bundle.stage/'GAME-PSO-COMPONENT.json'
+        if not path.exists():
+            module_linkage({},self) # A declared detached worker must have a component.
+            pso_linkage({},self)
+            return None
+        raw,_=code_bytes(self.code(path),limit=1024*1024)
+        component=json.loads(raw);value=component.get('native_compilation_domains')
+        linkage=module_linkage(component,self)
+        pso_linkage(component,self)
+        need(linkage is None or value is not None,'detached module requires a normal compiler witness')
+        if value is None:return None
+        roles=dict(library='bin/gpu-metal-arm64/libbbgpu.dylib',worker='bin/game-pso-preparer',module_consumer='bin/game-module-preparer')
+        for name,role in roles.items():
+            need(component.get(name)==role and component.get(name+'_sha256')==self.bundle.native['frozen_runtime'][role],'native domain actual component role changed')
+        need(component.get('layout')=='native-runtime-inputs/layout.json','native domain layout role changed')
+        raw,_=code_bytes(self.code(self.bundle.stage/component['layout']),limit=4*1024*1024,expected=component['layout_sha256'])
+        from compilation_domains import native_domains
+        from game_pso_progress_identity import layout_abi_identity
+        return native_domains(value,library=component['library_sha256'],worker=component['worker_sha256'],
+            module=component['module_consumer_sha256'],abi=layout_abi_identity(json.loads(raw)))
 
     def gpu(self,path):
         need(owned_dir(path)==self.gpu_root,'formal selected GPU namespace mismatch');return self.gpu_root
@@ -242,7 +311,7 @@ class RuntimeProfile:
         return dict(env,BB_ARM_GPU_BASE_DIR=str(self.gpu_base),BB_GPU_USER_DIR=str(self.gpu_root))
     def cpu(self,path):
         p=self.code(Path(path).resolve(strict=True));relative=str(p.relative_to(self.bundle.stage))
-        need(relative in('bin/bb-probe-metal','bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal')and relative in self.bundle.native['frozen_runtime'],'formal CPU role mismatch')
+        need(relative in('bin/bb-probe-metal','bin/Bloodborne Game.app/Contents/MacOS/bb-probe-metal','bin/Bloodborne bbcpu Game.app/Contents/MacOS/bb-probe-metal','bin/bbcpu-tools/bbcpu-code-preparer')and relative in self.bundle.native['frozen_runtime'],'formal CPU role mismatch')
         code_bytes(p,limit=256*1024*1024,expected=self.bundle.native['frozen_runtime'][relative],content=False);return p
     def renderer(self,path):
         p=self.code(Path(path).resolve(strict=True));relative='bin/Bloodborne Metal.app/Contents/MacOS/bb-gpu'
@@ -262,9 +331,8 @@ class RuntimeProfile:
         need(p==self.app0 or p==self.game_root or p.is_relative_to(self.gpu_root/'automatic-game-inputs'),'formal source-view role mismatch')
         return p
 
-def derive(stage,arguments,environment,*,executable=None):
-    def registration():return owned_dir(owned_dir(environment['BB_DATA_DIR'])/WORK,create=True)/'code-registration'
-    admitted=bundle(stage,registration_root=registration)
+def derive(stage,arguments,environment,*,executable=None,admitted=None):
+    admitted=code_bundle(stage,environment)if admitted is None else checked_bundle(admitted,stage)
     if admitted is None:return None
     env=environment;data=owned_dir(env['BB_DATA_DIR']);config=Path(env['BB_CONFIG']).absolute()
     need(config==data/'bbport.ini','formal original config role mismatch')
@@ -279,7 +347,7 @@ def derive(stage,arguments,environment,*,executable=None):
         need(p==p.resolve(strict=True),'formal startup artifact linked');s=p.stat()
         need(stat.S_ISREG(s.st_mode)and s.st_uid==os.getuid(),'formal startup artifact must be owned regular data')
     user=argument('--user');game=owned_dir(env['BB_GAME_DIR']);app0=owned_dir(argument('--app0'))
-    need(app0==game or(app0.parent==data/'out'and app0.name.startswith('mod-game-')),'formal original app0 role mismatch')
+    original_app0(data,game,app0)
     base=owned_dir(env.get('BB_ARM_GPU_BASE_DIR',env['BB_GPU_USER_DIR']))
     expected=base/NAMESPACE;selected=Path(env['BB_GPU_USER_DIR']).absolute()
     need(selected in(base,expected),'formal GPU base/namespace mismatch')
@@ -334,7 +402,7 @@ def metadata_inputs(admitted,boot,game,out,environment):
     boot=Path(boot).resolve(strict=True);game=owned_dir(game);out=Path(out).absolute()
     need(boot==data/'out/boot-linked.bin','formal module boot role')
     base=owned_dir(environment['BB_GAME_DIR'])
-    need(game==base or(game.parent==data/'out'and game.name.startswith('mod-game-')),'formal module app0 role')
+    original_app0(data,base,game)
     expected=data/'out/runtime-sessions'/nonce/'.arm-module-info.bin'
     need(out==expected and out.parent==owned_dir(out.parent),'formal module metadata output role')
     return MetadataInputs(admitted,boot,game,out,admitted.stage/'vendor/blood_echoes/loader')

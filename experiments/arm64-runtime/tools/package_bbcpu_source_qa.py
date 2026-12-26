@@ -13,6 +13,10 @@ from package_local_arm64_qa import launcher_code_identity,seed_qa_preferences
 from game_pso_component import load as load_component
 from qa_build_guard import require_no_games
 from manual_qa_policy import validate_manual_environment
+from qa_launch_namespace import create as create_namespace
+from bbcpu_launch import component as bbcpu_component
+from fex_launch import component as fex_component
+from launcher_source_view import clone
 
 P=PRIVATE_PROJECT
 QUALITY_KEYS=('fullscreen','ultrawide','resolution','wideResolution','hdr','presentMode','fpsMode','fpsLimit',
@@ -23,20 +27,22 @@ def apply_quality(prefs,source):
     need(source.get('renderer','metal')=='metal','current selected renderer is not supported by this CPU experiment')
     selected={key:source[key]for key in QUALITY_KEYS if key in source};prefs.update(selected);return selected
 def write(path,value):path.write_text(json.dumps(value,indent=2,sort_keys=True)+'\n')
-def assemble(*,source_app,repository,launcher_products,build,game,toolchain,search_dirs,output,settings_root):
-    require_no_games();source_app=private(source_app);repository=owned(repository,True);products=owned(launcher_products,True)
+def assemble(*,source_app,repository,launcher_products=None,build=None,game=None,toolchain=None,search_dirs=(),output,settings_root,seed_user,cpu_backend='bbcpu'):
+    require_no_games();source_app=private(source_app);repository=owned(repository,True)
+    need(cpu_backend in('fex','bbcpu'),'known selected QA CPU backend required')
+    products=owned(launcher_products,True)if launcher_products else None
     source=source_app/'Contents/Resources/bbport';admitted=bundle(source)
     need(admitted is not None,'actual normal source-built bundle admission required')
     subprocess.run(['/usr/bin/codesign','--verify','--strict',str(source_app)],check=True,capture_output=True)
     need(output.parent==output.parent.resolve(strict=True)and not output.exists()and output.is_relative_to(P/'evidence'),'fresh isolated package output required');output.mkdir(mode=0o700)
-    # This existing Shared helper supplies only a new namespace and a copy of
-    # the established QA seed. It never selects a formal save as the QA seed.
-    helper=owned(P/'tools/prepare_launcher_gui_qa.py');helper_sha=sha(helper)
-    raw=subprocess.check_output([sys.executable,str(helper)],text=True);case=json.loads(raw)
-    need(sha(helper)==helper_sha,'QA namespace helper changed')
+    # The current source GUI and explicitly selected read-only save copy supply
+    # the original namespace protocol, without an old Shared helper/state/app.
+    import qa_launch_namespace
+    helper=Path(qa_launch_namespace.__file__);helper_sha=sha(helper)
+    case=create_namespace(source_app=source_app,seed_user=seed_user,settings_root=settings_root,project=P)
     app=private(case['app']);resources=app/'Contents/Resources';stage=resources/'bbport'
-    need(stage.is_symlink()and stage.resolve()==P/'launcher-component-stage','unexpected new QA shell payload')
-    stage.unlink();shutil.copytree(source,stage,symlinks=True)
+    need(not os.path.lexists(stage),'fresh QA code payload required')
+    shutil.copytree(source,stage,symlinks=True,copy_function=lambda s,d:(clone(Path(s),Path(d)),str(d))[1])
     # Refresh the original code closure from this checkout; retain the exact
     # current FEX/Metal/net payload, icons and relative native load edges.
     closure=write_source_closure(source=repository/'experiments/arm64-runtime',repository=repository,
@@ -50,13 +56,29 @@ def assemble(*,source_app,repository,launcher_products,build,game,toolchain,sear
     # different renderer build. Its actual copied bytes/DSO edges are rechecked.
     component_path=stage/'GAME-PSO-COMPONENT.json';component=json.loads(component_path.read_bytes())
     component['production']=False;write(component_path,component)
-    need(load_component(stage)is not None,'copied current renderer/component admission failed')
     local=closure['manifest'];local.update(code_closure_only=False,native_components_included=True,final_component_verified=True,default_game_pso_preparation=True)
+    if 'catalogue_scoped_source_schema' in component:local['catalogue_scoped_source_schema']=component['catalogue_scoped_source_schema']
     write(stage/'ARM64-LOCAL-PREPARATION.json',local)
-    native_path=stage/'NATIVE-METAL.json';native=json.loads(native_path.read_bytes());native['production']=False;write(native_path,native)
+    native_path=stage/'NATIVE-METAL.json';native=json.loads(native_path.read_bytes());native['production']=False
+    fex_path=stage/'FEX-COMPONENT.json'
+    if fex_path.is_file():
+        fex=json.loads(fex_path.read_bytes());fex['development_only']=True;write(fex_path,fex);native['fex_component_sha256']=sha(fex_path)
+    if admitted.native['game_runtime']=='arm64':
+        # Preserve the already admitted complete current CPU kit, rather than
+        # rebuilding/replacing it with a historical development producer.
+        cpu_path=stage/'BBCPU-COMPONENT.json';cpu=json.loads(cpu_path.read_bytes());cpu['development_only']=True;write(cpu_path,cpu)
+        native['cpu_component_sha256']=sha(cpu_path);write(native_path,native)
+        cpu,_=bbcpu_component(stage)
+        cpu_component=dict(manifest_sha256=sha(cpu_path),cpu_sha256=cpu['cpu']['sha256'],producer_files=len(cpu['producer_files']),engine='bbcpu',source_current_kit_reused=True,FEX_bridge=False)
+    else:
+        write(native_path,native)
+        need(all(value is not None for value in(build,game,toolchain)),'FEX-only source needs explicit normal BBCPU build inputs')
+        cpu_component=freeze(stage,repository=repository,build=build,game=game,toolchain=toolchain,search_dirs=search_dirs)
     for name,expected in admitted.native['frozen_runtime'].items():need(sha(owned(stage/name))==expected,'copied current runtime changed: '+name)
-    cpu_component=freeze(stage,repository=repository,build=build,game=game,toolchain=toolchain,search_dirs=search_dirs)
-    launcher=owned(products/'BBLauncher');bundle_source=owned(products/'BBLauncher_BBLauncher.bundle',True)
+    need(load_component(stage)is not None,'copied current renderer/component admission failed')
+    fex_component(stage)
+    launcher=owned(products/'BBLauncher')if products else owned(source_app/'Contents/MacOS/bbport')
+    bundle_source=owned(products/'BBLauncher_BBLauncher.bundle',True)if products else owned(source_app/'Contents/Resources/BBLauncher_BBLauncher.bundle',True)
     identity=launcher_code_identity(launcher,output);shutil.copy2(launcher,app/'Contents/MacOS/bbport')
     old=resources/'BBLauncher_BBLauncher.bundle';need(old.is_dir()and not old.is_symlink(),'unexpected new QA GUI resources');shutil.rmtree(old);shutil.copytree(bundle_source,old)
     info_path=app/'Contents/Info.plist';info=plistlib.loads(info_path.read_bytes());source_info=plistlib.loads((source_app/'Contents/Info.plist').read_bytes())
@@ -79,7 +101,7 @@ def assemble(*,source_app,repository,launcher_products,build,game,toolchain,sear
     # Current source payloads need the same enabled lifetime/payload policies
     # as the existing full-runtime QA packager, without its old cache target.
     extra.update(BB_ARM_PAYLOAD_GATE='1',BB_ARM_RAW_PREWRITE='1',BB_LAYER_READ_TRAPS='1',BB_GPU_LIFETIME='1')
-    validate_manual_environment(extra);prefs.update(cpuBackend='bbcpu',extraEnv='\n'.join(key+'='+value for key,value in extra.items()))
+    validate_manual_environment(extra);prefs.update(cpuBackend=cpu_backend,extraEnv='\n'.join(key+'='+value for key,value in extra.items()))
     prefs_path.write_bytes(plistlib.dumps(prefs));preferences=seed_qa_preferences(case)
     subprocess.run(['/usr/bin/codesign','--force','--sign','-',str(app)],check=True,capture_output=True)
     subprocess.run(['/usr/bin/codesign','--verify','--strict',str(app)],check=True,capture_output=True)
@@ -108,9 +130,11 @@ def assemble(*,source_app,repository,launcher_products,build,game,toolchain,sear
     write(output/'result.json',report);return report
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for name in('source-app','repository','launcher-products','build','game','toolchain','output','settings-root'):p.add_argument('--'+name,type=Path,required=True)
-    p.add_argument('--dependency-root',type=Path,action='append',required=True);a=p.parse_args()
+    for name in('source-app','repository','output','settings-root','seed-user'):p.add_argument('--'+name,type=Path,required=True)
+    for name in('launcher-products','build','game','toolchain'):p.add_argument('--'+name,type=Path)
+    p.add_argument('--cpu-backend',choices=('fex','bbcpu'),default='bbcpu')
+    p.add_argument('--dependency-root',type=Path,action='append',default=[]);a=p.parse_args()
     result=assemble(source_app=a.source_app,repository=a.repository,launcher_products=a.launcher_products,build=a.build,game=a.game,
-        toolchain=json.loads(owned(a.toolchain).read_bytes()),search_dirs=a.dependency_root,output=a.output.absolute(),settings_root=a.settings_root)
+        toolchain=json.loads(owned(a.toolchain).read_bytes())if a.toolchain else None,search_dirs=a.dependency_root,output=a.output.absolute(),settings_root=a.settings_root,seed_user=a.seed_user,cpu_backend=a.cpu_backend)
     print(json.dumps(dict(status=result['status'],app=result['app'],result=str(a.output/'result.json'))))
 if __name__=='__main__':main()

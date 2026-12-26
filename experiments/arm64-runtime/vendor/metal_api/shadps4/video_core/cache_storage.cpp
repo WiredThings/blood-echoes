@@ -11,12 +11,22 @@
 
 #include <miniz.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <functional>
 #include <future>
 #include <mutex>
 #include <queue>
+
+#ifdef __APPLE__
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -158,6 +168,43 @@ void DataBase::Close() {
     LOG_INFO(Render, "Cache dumped");
 }
 
+#ifdef __APPLE__
+static bool UnchangedLooseBlob(const std::filesystem::path& path, const void* data, size_t size) {
+    // Startup recaptures small keys and helper recipes. Preserve a matching file
+    // and its journal history, but let the regular writer heal any failed check.
+    if (!size || size > 64 * 1024) {
+        return false;
+    }
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat before {};
+    bool same = fstat(fd, &before) == 0 && S_ISREG(before.st_mode) && before.st_nlink == 1 &&
+                before.st_uid == getuid() && !(before.st_mode & (S_IWGRP | S_IWOTH)) &&
+                before.st_size == static_cast<off_t>(size);
+    const auto* expected = static_cast<const unsigned char*>(data);
+    std::array<unsigned char, 4096> block;
+    while (same && size != 0) {
+        const size_t count = std::min(size, block.size());
+        same = read(fd, block.data(), count) == static_cast<ssize_t>(count) &&
+               std::memcmp(block.data(), expected, count) == 0;
+        expected += count;
+        size -= count;
+    }
+    close(fd);
+
+    struct stat after {};
+    return same && lstat(path.c_str(), &after) == 0 && before.st_dev == after.st_dev &&
+           before.st_ino == after.st_ino && before.st_mode == after.st_mode &&
+           before.st_nlink == after.st_nlink && before.st_size == after.st_size &&
+           before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec &&
+           before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec &&
+           before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec &&
+           before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec;
+}
+#endif
+
 template <typename T>
 bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector<T>&& v) {
     {
@@ -179,6 +226,15 @@ bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector
                 using namespace Common::FS;
                 auto temp = path;
                 temp += ".tmp";
+#ifdef __APPLE__
+                if ((type == BlobType::PipelineKey || type == BlobType::HostPipelineRecipe) &&
+                    UnchangedLooseBlob(path, v.data(), v.size() * sizeof(T))) {
+                    struct stat pending {};
+                    if (lstat(temp.c_str(), &pending) != 0 && errno == ENOENT) {
+                        return;
+                    }
+                }
+#endif
                 bool written = false;
                 {
                     const auto file = IOFile{temp, FileAccessMode::Create};

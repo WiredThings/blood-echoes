@@ -16,6 +16,7 @@ class Adapter(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory(prefix='authored-gs-adapter-');self.root=Path(self.tmp.name).resolve();self.cache=self.root/'old-cache';self.cache.mkdir();self.index=self.root/'owned-index';self.index.mkdir();self.base=self.index/'source';self.base.mkdir()
   self.decode=patch.object(adapter,'require_geometry',lambda unit,layout:input_identity(unit));self.decode.start();self.addCleanup(self.decode.stop);self.addCleanup(self.tmp.cleanup)
+  self.reader_decode=patch('geometry_packet_admission.require_geometry',lambda unit,layout:input_identity(unit));self.reader_decode.start();self.addCleanup(self.reader_decode.stop)
   ref=lambda name,data:new_bytes(self.cache,name,data)
   profile=ref('profile.bin',b'authored-profile');key=ref('key.bin',b'authored-key');stages=[]
   for n,(logical,hw)in enumerate((('vertex','export'),('geometry','geometry'))):

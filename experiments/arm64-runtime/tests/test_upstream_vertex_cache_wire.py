@@ -9,17 +9,25 @@ class UpstreamVertexCacheWire(unittest.TestCase):
  def test_actual_warmup_profile_branch_preserves_legacy_padding(self):
   # Compile the production WarmUp profile decision prefix, not a duplicate
   # decision implementation. Storage is a pure in-memory call-count stub.
-  source=(ROOT/'vendor/metal_api/shadps4/video_core/pipeline_cache_core_serialization.cpp').read_text()
-  start=source.index('void PipelineCacheCore::WarmUp() {')
-  end=source.index('    u32 num_pipelines{};',start)
-  prefix=source[start:end]+'    reused=true;\n}\n'
+  source=(ROOT/'vendor/metal_api/shadps4/video_core/pipeline_cache_runtime_warmup.cpp').read_text()
+  start=source.index('    if (!EmulatorSettings.IsPipelineCacheEnabled()) {',source.index('void PipelineCacheCore::WarmUp() {'))
+  end=source.index('    const auto catalog_started',start)
+  prefix='''void PipelineCacheCore::WarmUp() {
+    using Clock = std::chrono::steady_clock;
+    [[maybe_unused]] const char* outcome = "disabled";
+    [[maybe_unused]] Clock::duration profile_time{};
+'''+source[start:end]+'    reused=true;\n}\n'
   fixture=r'''
 #include "shader_recompiler/profile_cache_wire.h"
 #include <string>
 #include <cassert>
+#include <chrono>
 struct Settings {bool IsPipelineCacheEnabled()const{return true;}} EmulatorSettings;
 #define LOG_WARNING(...) ((void)0)
 namespace Serialization {constexpr u32 ShaderBinaryVersion=10,ShaderMetaVersion=7,PipelineKeyVersion=5;}
+auto EncodeShaderProfile(const Shader::Profile& profile) {
+ return Shader::ProfileCacheWire::Encode(profile,{0x42425043,10,7,5});
+}
 namespace Storage {enum class BlobType {ShaderProfile};struct DataBase {
  std::vector<u8>blob;unsigned clears{},saves{};
  static DataBase& Instance(){static DataBase d;return d;}

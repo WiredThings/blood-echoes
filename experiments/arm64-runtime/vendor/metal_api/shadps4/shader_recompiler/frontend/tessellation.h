@@ -4,8 +4,16 @@
 #pragma once
 
 #include "common/types.h"
+#include <optional>
 
 namespace Shader {
+
+// Only values folded by the compiler. This is not a guest constant buffer;
+// absent fields remain unknown and value() rejects an uncaptured read.
+struct TessellationCompileConstants {
+    std::optional<u32> ls_stride;
+    std::optional<u32> hs_cp_stride;
+};
 
 struct TessellationDataConstantBuffer {
     u32 ls_stride;

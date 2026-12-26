@@ -66,15 +66,18 @@ def context(runner,guard):
 
 class Registration:
  def __init__(self,root,*,quick_context=context):
-  from local_metal_builder import child_directory,digest,canonical
+  from local_metal_builder import child_directory
   self.root=child_directory(root,'.tool-environments-v1',create=True)
   self.path=self.root/'current.json';self.active=None;self.quick_context=quick_context
   self.stats=dict(reused=0,full_probes=0,selection_checks=0,metadata_checks=0)
-  sources=[Path(__file__).resolve(),Path(__file__).with_name('local_metal_builder.py').resolve()]
+  sources=[Path(__file__).resolve(),Path(__file__).with_name('metal_library_protocol.py').resolve()]
   # Rule code changes re-register the environment, never change BuildId by
   # themselves. Unrelated UI/logging files are not part of this binding.
   from launcher_runtime_profile import code_bytes
-  self.binding=dict(schema=1,policy='fixed-native-tools-registration-v1',rules={str(p):code_bytes(p,content=False)[1]['sha256']for p in sources})
+  # These exact rule roles and bytes travel with the admitted package. Its
+  # installation path cannot change the selected system compiler or SDK.
+  # Actual tool/SDK paths, stamps, mounts and continuous history stay below.
+  self.binding=dict(schema=2,policy='fixed-native-tools-registration-v1',rules={p.name:code_bytes(p,content=False)[1]['sha256']for p in sources})
  def _context(self,chain,guard):
   self.stats['selection_checks']+=1;return self.quick_context(chain.runner,guard)
  def files_unchanged(self):
@@ -83,15 +86,43 @@ class Registration:
    self.stats['metadata_checks']+=1
    return all(pin(name)==value for name,value in self.active['file_pins'].items())and all(readonly_mount(name)==value for name,value in self.active['readonly'].items())
   except(OSError,ValueError,TypeError):return False
- def current(self,chain,guard):
+ def _advance_history(self,current):
+  # Only registration load may renew this hint. Never touch the immutable
+  # registration history, compiler identity, selection or actual SDK pins.
+  from metal_library_protocol import canonical,digest,regular_bytes
+  from local_metal_builder import atomic_json
+  try:
+   old=self.active['journal'];token=journal.checkpoint(current)
+   if (current.get('unchanged')is not True or token is None or not token['code_roots']
+       or not old.get('code_roots') or token['pins']!=old['pins']
+       or current.get('cursor')!=old['cursor'] or token['cursor']-old['cursor']<4096):return
+   updated=dict(self.active,journal=token);raw=canonical(updated)
+   if len(raw)>MAX_RECEIPT//2:return
+   # Do not overwrite another registration or a changed/malformed receipt.
+   saved=json.loads(regular_bytes(self.path,MAX_RECEIPT))
+   if saved!=dict(body=self.active,sha256=digest(canonical(self.active))):return
+   atomic_json(self.path,dict(body=updated,sha256=digest(raw)))
+   self.active=updated
+  except(OSError,ValueError,TypeError,KeyError,RecursionError):return
+ def current(self,chain,guard,*,renew=False):
   if not self.files_unchanged():return False
-  try:return self._context(chain,guard)==self.active['context']and journal.unchanged(self.active['journal'],self.active['roots'],code_roots=True)
+  try:
+   if self._context(chain,guard)!=self.active['context']:return False
+   old=self.active['journal'];roots=self.active['roots']
+   if not renew or not isinstance(old,dict)or 'pins' not in old:
+    return journal.unchanged(old,roots,code_roots=True)
+   current=journal.query(roots,old,code_roots=True)
+   if (not current or current.get('unchanged')is not True or current.get('complete')is not True
+       or current.get('code_roots')is not True or current.get('pins')!=old['pins']
+       or current.get('cursor')!=old.get('cursor')):return False
+   self._advance_history(current)
+   return True
   except(OSError,ValueError,TypeError,KeyError)as error:
-   from local_metal_builder import Stopped
+   from metal_library_protocol import Stopped
    if isinstance(error,Stopped):raise
    return False
  def load(self,chain,guard):
-  from local_metal_builder import canonical,digest,regular_bytes,Stopped
+  from metal_library_protocol import canonical,digest,regular_bytes,Stopped
   try:
    s=self.path.lstat()
    if s.st_mode&0o077:raise ValueError('private tool registration')
@@ -108,7 +139,7 @@ class Registration:
    if set(body['file_pins'])!=names or body['roots']!=roots or body['readonly']!=immutable:raise ValueError('complete registered tool/SDK pin set')
    if body['context']['os_build']!=manifest['os_build']:raise ValueError('registered system identity')
    self.active=body
-   if not self.current(chain,guard):raise ValueError('tool registration changed')
+   if not self.current(chain,guard,renew=True):raise ValueError('tool registration changed')
    self.stats['reused']+=1
    for name in ('pins','sdk_selection','build_manifest','build_id'):setattr(chain,name,value[name])
    return value['build_id'],manifest
@@ -116,7 +147,8 @@ class Registration:
    if isinstance(error,Stopped):raise
    self.active=None;return None
  def save(self,chain,guard):
-  from local_metal_builder import canonical,digest,atomic_json,write_new,Refused
+  from metal_library_protocol import canonical,digest,Refused
+  from local_metal_builder import atomic_json,write_new
   self.stats['full_probes']+=1
   try:
    first=self._context(chain,guard)

@@ -38,6 +38,10 @@ class SourceClosure(unittest.TestCase):
   self.assertEqual(effective,self.run.replace(writer.HOOK_ANCHOR,writer.HOOK+writer.HOOK_ANCHOR));self.assertEqual(effective.count(writer.HOOK),1)
   self.assertEqual(result['parity']['original_sources']['run.sh'],hashlib.sha256(self.run.encode()).hexdigest())
   self.assertFalse(result['parity']['source_projection']['hook_already_present'])
+ def test_missing_container_helper_refuses_before_creating_output(self):
+  (self.tools/'fex_container.py').unlink()
+  with self.assertRaises(FileNotFoundError):self.build()
+  self.assertFalse(self.output.exists())
  def test_original_image_calls_have_one_exact_reversible_reuse_hook(self):
   original=writer.ORIGINAL_IMAGES+self.run;self.put(self.repo/'run.sh',original.encode());result=self.build();run=(self.output/'run.sh').read_text()
   self.assertEqual(run.count(writer.IMAGE_HOOK),1);self.assertEqual(writer.original_image_preparation(run.replace(writer.HOOK,'',1)),original)
@@ -110,7 +114,7 @@ class SourceClosure(unittest.TestCase):
  def test_current_checkout_projection_and_consumer_schema_are_exact(self):
   repo=D.parents[1];run=(repo/'run.sh').read_text();log=(repo/'tools/macos/run_optimized.sh').read_text()
   original,effective,oldlog,newlog,projection=writer.projected_launcher_scripts(run,log)
-  self.assertEqual(effective,run);self.assertEqual(newlog,log);self.assertEqual(effective.count(writer.HOOK),1)
+  self.assertEqual(effective,writer.image_preparation_revision(run));self.assertEqual(newlog,log);self.assertEqual(effective.count(writer.HOOK),1)
   tree=ast.parse((D/'tools/launcher_runtime_profile.py').read_text())
   value=next(n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id=='ORIGINAL_SCRIPTS'for t in n.targets))
   self.assertEqual(tuple(writer.SOURCE_SCRIPTS),ast.literal_eval(value))

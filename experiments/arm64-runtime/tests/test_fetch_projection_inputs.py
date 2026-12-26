@@ -2,18 +2,38 @@
 from pathlib import Path
 import copy,json,sys,tempfile,unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from fetch_projection_inputs import project,FIELDS,input_identity,iter_candidates
+from fetch_projection_inputs import project,FIELDS,input_identity,iter_candidates,NONE_FORMATS,AMBIGUOUS_FORMATS
 
 def row(fmt=106):
  fields=dict(zip(FIELDS,[0,4,3,2,0,0,0,0,0]))
  return dict(fetch=dict(code_size=32,vertex_sgpr_offset=-1,instance_sgpr_offset=-1,attributes=[dict(fields=fields,vertex_specialization=dict(divisor=0,num_class=0,dst_select=0x01060504))]),pipeline_key_vertex_inputs=[dict(vertex_formats=[fmt]+[0]*31)],step_rates=dict(step_rate_0=2,step_rate_1=3))
 
 class ProjectionControls(unittest.TestCase):
+ @unittest.skipUnless(sys.platform=='darwin'and Path('/opt/homebrew/include/vulkan/vulkan.hpp').is_file(),'requires the configured macOS Vulkan headers and compiler')
+ def test_complete_policy_matches_original_native_enum_helpers(self):
+  from run_fetch_conversion_domain import run
+  with tempfile.TemporaryDirectory(prefix='fetch-conversion-domain-')as temporary:
+   result=run(Path(temporary).resolve()/'controls')
+  expected={d['format']for d in result['domains']if d['unique_native_accepts']and d['class']==0 and d['conversions']==[0]}
+  self.assertEqual(set(NONE_FORMATS),expected);self.assertEqual(AMBIGUOUS_FORMATS,{d['format']for d in result['domains']if len(d['conversions'])>1})
+  for fmt,(df,nf)in NONE_FORMATS.items():
+   with self.subTest(fmt=fmt):self.assertTrue(any(r['df']==df and r['nf']==nf and r['format']==fmt and r['class']==0 and r['conversion']==0 for r in result['rows']))
  def test_unique_semantic_projection_has_no_descriptor_members(self):
   p=project(row());a=p['attributes'][0];self.assertEqual(a['read_number_conversion'],0);self.assertEqual(a['number_class'],0);self.assertTrue(a['nonnull']);self.assertFalse(p['raw_Vsharp_reconstructed']);self.assertEqual(a['effective_dst_select'],[4,5,6,1]);self.assertFalse(any(k in str(p)for k in('base_address','stride','num_records')))
- def test_all_six_proven_format_classes(self):
-  for fmt in(37,91,100,103,106,109):
+ def test_all_native_proven_unique_format_classes(self):
+  for fmt in NONE_FORMATS:
    with self.subTest(fmt=fmt):self.assertEqual(project(row(fmt))['attributes'][0]['read_number_conversion'],0)
+ def test_new_normalized_float_and_packed_formats_share_exact_projection(self):
+  r=row(9);r['pipeline_key_vertex_inputs'].extend(dict(vertex_formats=[fmt]+[0]*31)for fmt in(10,17,65,76,83,97,122))
+  a=project(r)['attributes'][0];self.assertEqual(a['proof']['backend_formats'],[9,10,17,65,76,83,97,122]);self.assertEqual((a['number_class'],a['read_number_conversion']),(0,0));self.assertTrue(a['proof']['unique_conversion_required'])
+ def test_new_formats_do_not_authorize_wrong_observed_number_classes(self):
+  for fmt in(9,65,83,97,122):
+   for cls in(1,2):
+    r=row(fmt);r['fetch']['attributes'][0]['vertex_specialization']['num_class']=cls
+    with self.subTest(fmt=fmt,cls=cls),self.assertRaisesRegex(ValueError,'class must match'):project(r)
+ def test_integer_ambiguous_and_unknown_formats_still_cannot_be_guessed(self):
+  for fmt in(0,13,14,41,42,82,95,96,98,99,101,102,104,105,107,108,65535):
+   with self.subTest(fmt=fmt),self.assertRaisesRegex(ValueError,'conversion-ambiguous'):project(row(fmt))
  def test_ambiguous_formats_cannot_be_projected_as_none(self):
   for fmt in(41,96,82,14):
    r=row(fmt);r['fetch']['attributes'][0]['vertex_specialization']['num_class']=2 if fmt==41 else 1

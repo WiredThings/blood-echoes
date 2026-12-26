@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-struct ChineseTranslationStatus: Decodable {
+struct ChineseTranslationStatus: Codable {
     var folder = ""
     var valid = false
 }

@@ -4,7 +4,8 @@ import copy,json,os,sys,tempfile,unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import quick_restart_preparation as quick
-from launcher_game_catalog import output_receipt,write_json
+from launcher_game_catalog import write_json
+from test_launcher_game_catalog import authored_capture_ready
 
 class Restart(unittest.TestCase):
  def setUp(self):
@@ -21,8 +22,7 @@ class Restart(unittest.TestCase):
   self.view=self.cache/'source-views/source/view';self.view.mkdir(parents=True);self.view.chmod(0o500)
   write_json(self.view.parent/'READY.json',dict(schema=1,identity='b'*64,proof=dict(author=True)))
   self.generation=self.cache/'static';self.generation.mkdir()
-  (self.generation/'catalog.json').write_text('{}');(self.generation/'static-program-index.jsonl').write_text('author metadata\n')
-  self.static='e'*64;write_json(self.generation/'READY.json',dict(schema=1,identity=self.static,files=output_receipt(self.generation)))
+  self.static='e'*64;authored_capture_ready(self.generation,self.static,index='author metadata\n')
   self.cohort='a'*64;(self.cache/('runtime-'+self.cohort)).mkdir(mode=0o700)
   self.env=dict(BB_RESTART_SUPERVISED='1',BB_ARM_LAUNCHER_COMPAT='1',BB_ONLINE='0',BB_ARM_SESSION_NONCE='1'*32,BB_ARM_RESTART_NONCE='2'*32,BB_GPU_USER_DIR=str(self.gpu),BB_GAME_DIR=str(self.game),BB_DATA_DIR=str(self.root))
   self.archive=dict(manifest=dict(game={n:dict(sha256='f'*64,bytes=12)for n in('boot','content_profile','patches','settings')}))
@@ -151,6 +151,45 @@ class Restart(unittest.TestCase):
   self.assertIsNone(self.resume(environment={**online,'BB_QUICKLOAD_PENDING':'1'}))
   changed=copy.deepcopy(self.archive);changed['manifest']['game']['patches']['sha256']='0'*64
   self.assertIsNone(self.resume(bound=self.bound(archive_identity=changed)))
+ def test_front_controller_reuses_exact_online_receipt_after_offline_menu_patch(self):
+  import struct
+  import startup_change_journal as journal
+  import launcher_local_aot as local
+  patch_path=self.root/'patches.bin'
+  menu=bytes.fromhex('554889e5534883ec184889fb488d05ed2d80034889042448897424084889e6e87c0c01004889d84883c4185b5dc3')
+  position=0x01f39030-0x400000
+  def binding(writes):
+   patch_path.write_bytes(struct.pack('<8sQQ',b'BBPATCH2',0x400000,len(writes))+
+      b''.join(struct.pack('<QQ',offset,len(data))+data for offset,data in writes))
+   sha,size=quick.file_sha(patch_path)
+   archive=copy.deepcopy(self.archive)
+   archive['manifest']['game']['patches']=dict(sha256=sha,bytes=size)
+   return self.bound(archive_identity=archive)
+  other=(0x100,b'other patch')
+  online=binding([other])
+  offline=binding([(position,menu),other])
+  self.assertNotEqual(online,offline)
+  self.assertEqual(quick.f3_offline_predecessor(offline,patch_path),online)
+  with patch.object(journal,'query',return_value=dict(author='ready')):
+   self.assertTrue(self.publish(bound=online,local_environment=self.local_env()))
+  env={**self.env,'BB_QUICKLOAD_PENDING':'1','BB_GPU_PROCESS':str(self.stage/'gpu')}
+  def forbidden(**kw):self.fail('F3 fell back to broad preparation')
+  def game(**kw):
+   self.assertEqual(kw['restart_binding'],online)
+   self.assertEqual(kw['environment']['BB_ONLINE'],'0')
+   self.assertTrue(kw['resume_only'])
+   return self.resume(bound=kw['restart_binding'])
+  with patch.object(quick,'binding',return_value=offline),patch.object(quick,'supervisor',return_value=offline['value']['supervisor']),patch.object(journal,'unchanged',return_value=True):
+   _,report=local._prepared(str(self.cpu),self.args,env,self.root,dict(patches=patch_path),{},'auto',
+      lambda **kw:({},dict(token=self.cohort)),forbidden,lambda:dict(locked=False,pressure=1,swap_mib=0),
+      self.stage,self.stage,game,forbidden)
+  self.assertTrue(report['local']['same_supervisor_reused'])
+  self.assertTrue(report['game_pso']['offline_menu_patch_transition'])
+  self.assertEqual(quick.file_sha(patch_path)[0],offline['value']['final_inputs']['patches']['sha256'])
+  for writes in ([(position,menu[:-1]+b'\x90'),other],[(position,menu),(position+1,b'x'),other],[other]):
+   self.assertIsNone(quick.f3_offline_predecessor(binding(writes),patch_path))
+  altered=binding([(position,menu),(other[0],b'changed graphics patch')])
+  self.assertIsNone(self.early(bound=quick.f3_offline_predecessor(altered,patch_path)))
  def test_new_supervisor_start_or_nonce_cannot_reuse(self):
   self.assertTrue(self.publish())
   self.owner['start']='Tue Oct 27 02:02:03 2026';self.assertIsNone(self.resume())

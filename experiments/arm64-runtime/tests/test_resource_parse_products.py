@@ -35,6 +35,13 @@ class ResourceProducts(unittest.TestCase):
   self.assertEqual(rows,reused);self.assertEqual(self.stable_summary(first),self.stable_summary(second))
   self.assertEqual(len(reused['partial-pipelines.jsonl'].splitlines()),1)
   self.assertEqual(second['partial_pipeline_occurrences'],2)
+ def test_cached_replay_retains_unicode_bytes_and_original_record_order(self):
+  (self.root/'汉字😀.bin').write_bytes(b'opaque unicode-path resource')
+  baseline,rows=self.run_scan(cache=False);self.run_scan()
+  with patch.object(Scanner,'parse_file',side_effect=AssertionError('cached file reparsed')):
+   cached,replayed=self.run_scan()
+  self.assertEqual(rows,replayed);self.assertEqual(self.stable_summary(baseline),self.stable_summary(cached))
+  self.assertIn('汉字😀'.encode(),replayed['files.jsonl'])
  def test_new_mod_file_and_restored_original_only_parse_changed_bytes(self):
   _,original=self.run_scan();path=self.root/'unknown.bin';old=path.read_bytes();path.write_bytes(b'new selected Mod payload')
   calls=[];parse=Scanner.parse_file

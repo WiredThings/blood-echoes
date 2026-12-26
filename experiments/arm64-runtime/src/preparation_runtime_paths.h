@@ -6,6 +6,7 @@
 #include "gpu_runtime_state.h"
 #include <cstdlib>
 #include <optional>
+#include <string_view>
 
 namespace BbPreparationPaths {
 namespace fs=std::filesystem;
@@ -33,8 +34,32 @@ struct Roots {
         Need(BbGpuState::Within(packet.parent_path(),automatic)&&BbGpuState::Within(output,automatic),"module packet/output outside selected automatic input tree");
     }
     void Companion(const fs::path&store,const fs::path&game)const {
-        BbGpuState::Directory(store.string());BbGpuState::Directory(game.string());
-        Need(BbGpuState::Within(store,gpu/"automatic-game-inputs")&&BbGpuState::Within(game,gpu/"automatic-game-inputs/source-views"),"companion source/store outside selected native input tree");
+        BbGpuState::Directory(store.string());
+        const auto automatic=gpu/"automatic-game-inputs";
+        Need(BbGpuState::Within(store,automatic),"companion store outside selected native input tree");
+        if(BbGpuState::Within(game,automatic/"source-views")){
+            BbGpuState::Directory(game.string());
+            return;
+        }
+        const auto generation=game.parent_path();
+        const auto id=generation.filename().string();
+        const std::string_view name{id};
+        const auto lower_hex=[](std::string_view value){
+            return value.find_first_not_of("0123456789abcdef")==value.npos;
+        };
+        constexpr std::size_t digest_size=64,nonce_size=32;
+        constexpr std::string_view retry_tag="-retry-";
+        constexpr std::size_t nonce_offset=digest_size+retry_tag.size();
+        const bool digest_prefix=name.size()>=digest_size&&lower_hex(name.substr(0,digest_size));
+        const bool retry=name.size()==nonce_offset+nonce_size&&
+                         name.substr(digest_size,retry_tag.size())==retry_tag&&
+                         lower_hex(name.substr(nonce_offset));
+        Need(game.filename()=="view"&&generation.parent_path()==automatic/"catalogue-source-views-v1"&&
+             digest_prefix&&(name.size()==digest_size||retry),"companion source outside selected native input roles");
+        struct stat info{};
+        Need(game==fs::canonical(game)&&!lstat(game.c_str(),&info)&&S_ISDIR(info.st_mode)&&
+             info.st_uid==getuid()&&(info.st_mode&0777)==0500,
+             "companion catalogue source must be canonical and owner read-only");
     }
 };
 inline std::optional<Roots> Actual(BbBundledRuntime::Role expected) {

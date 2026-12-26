@@ -262,6 +262,41 @@ class Startup(unittest.TestCase):
                 self.assertFalse(any(x.startswith('CPU preparation planned: ') for x in lines))
                 cpu.assert_not_called()
 
+    def test_f3_missing_hint_uses_current_record_mode_without_preparation_workers(self):
+        def record(**values):
+            self.assertEqual(values['mode'],'record')
+            return {'BB_MTL_LOCAL_AOT_MODE':'record'},dict(status='record',builder_invoked=False)
+        def forbidden(**values): self.fail('unexpected F3 bulk preparation')
+        env={**self.env,'BB_QUICKLOAD_PENDING':'1','BB_RESTART_SUPERVISED':'1',
+             'BB_ONLINE':'0','BB_FETCH_CAPTURE_ROOT':'stale'}
+        actual,report=prepare_launch(str(self.inputs/'runtime'),self.args,env,project=self.root,
+            archive_prepare=self.identity,local_prepare=record,fixed_helper_prepare=forbidden,
+            game_prepare=forbidden,observe=lambda:dict(locked=False,pressure=1,swap_mib=0))
+        self.assertEqual(report['game_pso']['status'],'f3-runtime-source-fallback')
+        self.assertNotIn('BB_FETCH_CAPTURE_ROOT',actual)
+        self.assertNotIn('BB_MTL_LOCAL_AOT_BUILD_ID',actual)
+
+    def test_gpu_warm_hit_still_runs_current_fex_admission_before_exec(self):
+        import contextlib, io
+        from unittest.mock import patch
+        import launcher_local_aot as h
+        import fex_launch
+        (self.backend/'FEX-COMPONENT.json').write_text('{}')
+        report=dict(status='prepared',game_pso=dict(status='unchanged-preparation-schedule-reused'))
+        for refused in (False,True):
+            with patch.dict(h.os.environ,{'BB_CPU_BACKEND':'fex'}), \
+                 patch.object(h,'prepare_launch',return_value=({'BB_CPU_BACKEND':'fex'},report)), \
+                 patch.object(fex_launch,'prepare',side_effect=ValueError('current CPU refused') if refused else None,
+                     return_value=('current-CPU',{'BB_CPU_BACKEND':'fex'},dict(backend='fex')))as cpu, \
+                 patch.object(h.os,'execve',side_effect=RuntimeError('author exec boundary'))as execute, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError if refused else RuntimeError,'current CPU refused'if refused else'author exec boundary'):
+                    h.main(['current-CPU','original-boot'],execution_root=self.backend)
+                self.assertEqual(cpu.call_count,1)
+                self.assertFalse(cpu.call_args.kwargs['reuse_session'])
+                if refused:execute.assert_not_called()
+                else:self.assertEqual(execute.call_args.args[0],'current-CPU')
+
     def test_main_reports_only_actual_nonsecret_incremental_counters(self):
         import contextlib,io
         from unittest.mock import patch
@@ -272,15 +307,54 @@ class Startup(unittest.TestCase):
                 counts=dict(hashed_files=0,hashed_bytes=0,reused_files=123,journal_reused=True,token='must-not-log',negative=-1)
                 report['game_pso']=dict(status='completed',scan=dict(automatic_static_inputs=dict(
                     source_hashes=counts,source_view=dict(source_hashes=counts,snapshot_hashes=counts))))
+                report['game_pso']['scan']['automatic_modules']=dict(
+                    counts=dict(native_attempts=203,native_completed=202,secret='must-not-log',invalid_existing=-1),
+                    typed_companions=dict(counts=dict(native_attempts=0)),
+                    finished_module_reuse=dict(verified_generic=12,verified_geometry=2,current_input_bytes=256,secret='must-not-log'))
             output=io.StringIO()
             with patch.object(h,'prepare_launch',return_value=({'SECRET_TOKEN':'must-not-log'},report)),patch.object(h.os,'execve',side_effect=RuntimeError('author exec boundary')),contextlib.redirect_stdout(output):
                 with self.assertRaisesRegex(RuntimeError,'author exec boundary'):h.main(['author-native','author-boot'])
             text=output.getvalue();self.assertNotIn('must-not-log',text)
-            visible=json.loads(text.split('Metal local preparation: ',1)[1])
+            visible=json.loads(text.split('Metal local preparation: ',1)[1].splitlines()[0])
             if present:
+                self.assertEqual(visible['generic_modules'],dict(native_attempts=203,native_completed=202))
+                self.assertEqual(visible['typed_modules'],dict(native_attempts=0))
+                self.assertEqual(visible['finished_module_reuse'],dict(verified_generic=12,verified_geometry=2,current_input_bytes=256))
                 self.assertEqual(set(visible['incremental_inputs']),{'source','snapshot','catalogue'})
                 for row in visible['incremental_inputs'].values():self.assertEqual(row,dict(hashed_files=0,hashed_bytes=0,reused_files=123,journal_reused=True))
-            else:self.assertNotIn('incremental_inputs',visible)
+            else:
+                for key in ('incremental_inputs','generic_modules','typed_modules','finished_module_reuse'):self.assertNotIn(key,visible)
 
+
+class PreparationBoundary(unittest.TestCase):
+    def test_isolated_boundary_runs_CPU_preparation_but_never_executes_guest(self):
+        import contextlib,io
+        from unittest.mock import patch
+        import launcher_local_aot as h
+        import fex_launch
+        with tempfile.TemporaryDirectory(dir='/private/tmp') as raw:
+            stage=Path(raw)/'stage';stage.mkdir();(stage/'NATIVE-METAL.json').write_text(json.dumps(dict(production=False,game_runtime='arm64')));(stage/'FEX-COMPONENT.json').write_text('{}')
+            output=io.StringIO()
+            with patch.dict(os.environ,{'BB_ARM_QA_PREPARATION_ONLY':'1','BB_CPU_BACKEND':'fex'}),patch.object(h,'prepare_launch',return_value=({'BB_CPU_BACKEND':'fex'},dict(status='prepared'))),patch.object(fex_launch,'prepare',return_value=('current-CPU',{},dict(backend='fex')))as cpu,patch.object(h.os,'execve')as execute,contextlib.redirect_stdout(output):
+                h.main(['original-CPU','original-boot'],execution_root=stage)
+                cpu.assert_called_once();execute.assert_not_called()
+            lines=output.getvalue().splitlines();self.assertTrue(lines[-3].startswith('CPU local preparation: '))
+            self.assertTrue(lines[-2].startswith('ARM preparation timing: '))
+            timing=json.loads(lines[-2].split(': ',1)[1])
+            self.assertGreaterEqual(timing['final_wrapper_seconds']+.000002,timing['cpu_seconds']+timing['gpu_seconds'])
+            self.assertAlmostEqual(timing['end_monotonic']-timing['start_monotonic'],timing['final_wrapper_seconds'],places=5)
+            event=json.loads(lines[-1].split(': ',1)[1]);self.assertEqual(event['original_executable'],'current-CPU');self.assertFalse(event['guest_started'])
+    def test_formal_or_unscoped_boundary_is_refused_before_preparation(self):
+        from unittest.mock import patch
+        import launcher_local_aot as h
+        with patch.dict(os.environ,{'BB_ARM_QA_PREPARATION_ONLY':'1'}),patch.object(h,'prepare_launch')as prepare:
+            for kw in ({},{'execution_root':'/not-used','runtime_profile':object()}):
+                with self.subTest(kw=kw),self.assertRaisesRegex(ValueError,'isolated development'):h.main(['CPU','boot'],**kw)
+            prepare.assert_not_called()
+        with tempfile.TemporaryDirectory(dir='/private/tmp') as raw:
+            stage=Path(raw);(stage/'NATIVE-METAL.json').write_text(json.dumps(dict(production=True,game_runtime='fex-arm64')))
+            with patch.dict(os.environ,{'BB_ARM_QA_PREPARATION_ONLY':'1'}),patch.object(h,'prepare_launch')as prepare:
+                with self.assertRaisesRegex(ValueError,'isolated development'):h.main(['CPU','boot'],execution_root=stage)
+                prepare.assert_not_called()
 
 if __name__=='__main__':unittest.main()

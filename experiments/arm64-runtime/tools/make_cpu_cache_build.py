@@ -1,9 +1,49 @@
 #!/usr/bin/env python3
-"""Bind the shared compiled translator/bridge into both CPU-cache executables."""
+"""Bind actual compiler/ABI inputs, with complete build provenance separately."""
 from pathlib import Path
 import argparse,hashlib,json,os,stat,struct,tempfile
 from archive_identity import digests
 P=Path(__file__).resolve().parents[1]
+# Fixed wire-namespace salts preserve the established f43 compatibility IDs.
+# These are NOT claimed to be hashes of today's source files. The actual
+# builder, normalizer and producer source digests are recorded in provenance.
+# Changing input admission/reporting or offline batching must not discard
+# unchanged guest code. All actual compiler archives and ABI inputs stay bound.
+V1_TOOL_NAMESPACE={
+ 'builder-source':'ccfd793317894f2299c75c8610738e633a6be9dee8ca6f44156be8e8bc1e71f1',
+ 'archive-normalizer-source':'aab93dfa33bc5487a05c88446f72fffb439b328c92879b77869522feaca62a18'}
+V1_PRODUCER_NAMESPACE={'frontend-header-fex_disk_generate.h':
+ 'db7a38edf1279c3f49b7e1d4590be81db6f708825f0b39b1cf738bfbc72bb66b'}
+# Exact reviewed transitions only. For the original two normal builds, the complete
+# runtime archives and EVERY other bridge/ABI input were byte-identical.
+# The path header only admits the original sealed Mod producer role before
+# execution; the GPU change is compiler/PSO storage code with unchanged CPU
+# adapter/ABI inputs. Actual source/library hashes remain in actual_input_parts
+# and raw_input_sha256; signed runtime component admission still uses real bytes.
+# Unknown headers/libraries and any other ABI/compiler change remain distinct.
+REVIEWED_BRIDGE_ALIASES={
+ ('frontend-header-launcher_bundled_paths.h','f6817d16fab743a7d743be79da03e412cb128d5ba21a9ac5a5f5a5e4e517e8f0'):
+ 'ad100133c110d8de906902ca5f52bc4762db2e42b169cbe94922f2a22a12fa1b',
+ ('gpu-library','d94bdee7d8287fdc6e663f809074ac9af5be7423b804434aed7479f7564ef7e4'):
+ 'd6cf72750b6e0bf153b9e5b0ee04191a419edea4e3388f53ae1156784f2065e1',
+ # Exact capture-only path routing and additive export report field.
+ ('game-frontend','83b41c456e4f94b177a4c389c956df1fbc05183fffaac2856b4a8709aea8b2cc'):
+ '21439345396b56fcf0a438195e335c283327b6e7c02b9e8ab64bb064161ce6a3',
+ ('frontend-header-fex_launcher_paths.h','0e0dd5c9fe61341ff54a8055677138326f7177944ff484b0efc16304e3b50563'):
+ '1512758f202cab549ff3462446e8b66427360b81f20968b9f5e389352846e062',
+ # Scoped catalogue admission affects only the GPU preparation workers.
+ # The actual FEX and BBCPU compiler depfiles contain no consumer of this
+ # header. Preserve the exact audited transition in the CPU bridge namespace.
+ ('frontend-header-preparation_runtime_paths.h','a45321d68c9661e4c5785e761b5e858b0bfa932a3e73c2a1f82db1796b80ba38'):
+ '853d1e9cfb3d5c52534ec719367fdac822a4c61fc4407991de38c8d1435c2e54',
+}
+def reviewed_bridge_inputs(parts):
+ result=dict(parts);reviewed={}
+ for label,value in parts.items():
+  canonical=REVIEWED_BRIDGE_ALIASES.get((label,value))
+  if canonical is not None:
+   result[label]=canonical;reviewed[label]=dict(actual=value,compatibility=canonical)
+ return result,reviewed
 def need(value,why):
  if not value:raise ValueError(why)
 def directory(path):
@@ -60,11 +100,31 @@ def main():
    label,path=row.split('=',1);need(label and label.isascii()and label not in out,'unique ASCII build identity label required')
    raw,content=digest_pair(Path(path),roots);out[label]=content if required else raw;raw_parts.setdefault(domain,{})[label]=raw
   if required:
-   need(out,'build identity parts required');out['builder-source']=digest_file(Path(__file__),roots);out['archive-normalizer-source']=digest_file(Path(__file__).with_name('archive_identity.py'),roots)
+   need(out,'build identity parts required')
+   need(not(out.keys()&V1_TOOL_NAMESPACE.keys()),'reserved compatibility namespace label')
   return out
  runtime,bridge=parts(a.runtime_part,'runtime'),parts(a.bridge_part,'bridge')
  provenance=parts(a.provenance_part,'provenance',False)
- report=dict(schema=2,runtime_parts=runtime,bridge_parts=bridge,provenance_parts=provenance,raw_input_sha256=raw_parts,archive_normalization='complete-members-v1; only ar date/uid/gid excluded',runtime_build=combine('BE-common-runtime-build-v1',runtime),bridge_build=combine('BE-common-bridge-build-v1',bridge),source_root=str(source),build_root=str(build),renderer_root=str(renderer))
+ # Accept the old CMake argument spelling too; classify only this reviewed
+ # offline producer header. It has no guest ABI declarations. Other/unknown
+ # headers and the runtime service interface retain their original dependency.
+ producer='frontend-header-fex_disk_generate.h';stored='storage-header-fex_disk_generate.h'
+ if producer in bridge:
+  need(stored not in provenance,'duplicate producer source role')
+  bridge.pop(producer);provenance[stored]=raw_parts['bridge'].pop(producer)
+  raw_parts.setdefault('provenance',{})[stored]=provenance[stored]
+ need(bridge,'bridge inputs required outside producer scheduling')
+ namespaces=dict(runtime=dict(V1_TOOL_NAMESPACE),bridge=dict(V1_TOOL_NAMESPACE))
+ if stored in provenance:namespaces['bridge'].update(V1_PRODUCER_NAMESPACE)
+ actual_parts=dict(runtime=dict(runtime),bridge=dict(bridge))
+ bridge,reviewed=reviewed_bridge_inputs(bridge)
+ for label,path in [('identity-builder-source',Path(__file__)),('archive-normalizer-source',Path(__file__).with_name('archive_identity.py'))]:
+  need(label not in provenance,'reserved identity provenance label');provenance[label]=digest_file(path,roots)
+ runtime.update(namespaces['runtime']);bridge.update(namespaces['bridge'])
+ report=dict(schema=3,runtime_parts=runtime,bridge_parts=bridge,actual_input_parts=actual_parts,
+  compatibility_namespaces=namespaces,reviewed_bridge_aliases=reviewed,namespace_contract='fixed-v1-salts-not-source-provenance',
+  provenance_parts=provenance,raw_input_sha256=raw_parts,
+  archive_normalization='complete-members-v1; only ar date/uid/gid excluded',runtime_build=combine('BE-common-runtime-build-v1',runtime),bridge_build=combine('BE-common-bridge-build-v1',bridge),source_root=str(source),build_root=str(build),renderer_root=str(renderer))
  def literal(hex):return ','.join('0x'+hex[i:i+2]for i in range(0,len(hex),2))
  header='// Generated from actual linked archives and frontend/bridge inputs; do not edit.\n#pragma once\n#include "bb_cpu_cache_identity.h"\nnamespace BbCacheBuild {\n'
  header+='inline constexpr BbCpuCache::Digest Runtime={'+literal(report['runtime_build'])+'};\n'

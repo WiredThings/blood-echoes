@@ -40,6 +40,9 @@ struct CompileSnapshot {
     // Preparation-only semantic input. Existing member offsets are unchanged.
     // It is mutually exclusive with captured raw descriptor reads.
     std::optional<FetchCompileProjection> fetch_projection;
+    // Explicit preparation-only use of the observed specialization's active
+    // RuntimeInfo fields. Never constructs an uncaptured full constant buffer.
+    bool tess_runtime_semantics{};
 
     /// Bounds are checked before allocation; nullopt means use the existing synchronous path.
     /// `fetch` is the already parsed specialization data, not another guest pointer.

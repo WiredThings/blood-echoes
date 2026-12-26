@@ -1,7 +1,7 @@
 from pathlib import Path
 import os,signal,subprocess,sys,tempfile,time,unittest
 from unittest.mock import patch
-import local_metal_builder as new
+import metal_library_protocol as new
 class Guard:
  def __init__(self,stop=None):self.calls=[];self.stop=stop
  def check(self,**kw):

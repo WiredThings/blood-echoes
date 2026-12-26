@@ -38,6 +38,11 @@ public:
 }
 namespace VideoCore {
 struct PipelineCacheCoreTestAccess {
+ using WarmStages=PipelineCacheCore::WarmStages;
+ static bool Load(PipelineCacheCore& core,Serialization::Archive& ar){
+  WarmStages stages;return core.LoadPipelineStage(ar,0,stages).has_value();
+ }
+ static bool LoadWarm(PipelineCacheCore& core,u64 hash,WarmStages& stages){return core.LoadWarmStage(hash,0,stages);}
  static size_t Programs(PipelineCacheCore& core){return core.program_cache.size();}
  static bool NoNullPrograms(PipelineCacheCore& core){for(const auto& entry:core.program_cache)if(!entry.second)return false;return true;}
  static ShaderModuleHandle Selected(PipelineCacheCore& core){return core.sel.modules[0];}
@@ -97,7 +102,7 @@ std::vector<u8> Meta(u64 pgm,u64 meta_hash,size_t index,u32 workgroup=1){
  std::vector<u8> bytes;Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,name,bytes);assert(!bytes.empty());return bytes;
 }
 bool Load(VideoCore::StageCore& core,const std::vector<u8>& meta){
- Serialization::Archive ar{std::vector<u8>{meta}};return core.LoadPipelineStage(ar,0);
+ Serialization::Archive ar{std::vector<u8>{meta}};return Access::Load(core,ar);
 }
 void Poison(const std::filesystem::path& path,std::span<const u32> words){
  std::ofstream out(path,std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<const char*>(words.data()),words.size_bytes());out.close();assert(out.good());
@@ -153,6 +158,29 @@ int main(int argc,char**argv){
   VideoCore::StageCore core{liverpool};constexpr u64 hash=0x2468ace2;auto meta=Meta(hash,0xabc202,0);SaveBinary(hash,0);
   core.reject_backend=true;Corrupt([&]{Load(core,meta);});assert(core.calls==1&&core.created==0&&Access::Programs(core)==0&&Access::NoNullPrograms(core));
   core.reject_backend=false;assert(Load(core,meta)&&core.calls==2&&core.created==1&&Access::Programs(core)==1);
+ }
+ {
+  VideoCore::StageCore core{liverpool};
+  Access::WarmStages stages;
+  constexpr u64 program=0x13579be0, first=0xabc500, different=0xabc501;
+  const auto first_meta=Blob(fmt::format("{:#018x}",first),"meta");
+  auto retained=first_meta;retained+=".saved";
+  SaveBinary(program,0);
+  assert(!Access::LoadWarm(core,first,stages)&&stages.meta_reads==1&&stages.reuses==0);
+  Meta(program,first,0);
+  assert(Access::LoadWarm(core,first,stages)&&stages.meta_reads==2&&core.calls==1);
+  const auto original=Access::Selected(core);
+  std::filesystem::rename(first_meta,retained);
+  assert(Access::LoadWarm(core,first,stages)&&stages.meta_reads==2&&stages.reuses==1);
+  assert(stages.binary_reads==1&&stages.shader_factory_calls==1&&stages.shaders_created==1);
+  assert(Access::Selected(core)==original);
+  // A different stored specialization can replace the slot in a mixed-generation cache.
+  Meta(program,different,0,2);
+  assert(Access::LoadWarm(core,different,stages)&&core.calls==2&&Access::Selected(core)!=original);
+  assert(!Access::LoadWarm(core,first,stages)&&stages.meta_reads==4&&stages.reuses==1);
+  std::filesystem::rename(retained,first_meta);
+  assert(Access::LoadWarm(core,first,stages)&&stages.meta_reads==5&&core.calls==3);
+  assert(stages.binary_reads==3&&stages.shader_factory_calls==3&&stages.shaders_created==3);
  }
  db.Close();puts("PASS actual LoadPipelineStage/Storage/meta/spec/index: same-module missing+poisoned-SPV reuse; distinct specialization and stale-index controls; missing/bad-header/backend-rejection publish no null program");
 }

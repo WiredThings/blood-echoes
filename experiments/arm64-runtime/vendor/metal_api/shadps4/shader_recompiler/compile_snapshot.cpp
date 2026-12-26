@@ -201,6 +201,36 @@ void ReadCompileSnapshotTess(const CompileSnapshot& inputs,
     output = *inputs.tess;
 }
 
+bool InitCompileSnapshotTessRuntime(const CompileSnapshot& inputs, RuntimeInfo& runtime,
+                                    TessellationCompileConstants* constants) {
+    if (!inputs.tess_runtime_semantics) return false;
+    if (inputs.tess || inputs.fetch_projection ||
+        inputs.runtime.hw_stage != inputs.hw_stage || inputs.runtime.sw_stage != inputs.sw_stage ||
+        runtime.hw_stage != inputs.hw_stage || runtime.sw_stage != inputs.sw_stage) {
+        throw std::runtime_error{"invalid owned tessellation semantic domain"};
+    }
+    if (inputs.hw_stage == HwStage::Hull && inputs.sw_stage == SwStage::TessellationControl) {
+        // These are exactly the fields the original InitFromTessConstants
+        // populates, already frozen in the observed specialization.
+        runtime.sw.tcs.ls_stride = inputs.runtime.sw.tcs.ls_stride;
+        runtime.sw.tcs.hs_output_cp_stride = inputs.runtime.sw.tcs.hs_output_cp_stride;
+        runtime.sw.tcs.hs_output_base = inputs.runtime.sw.tcs.hs_output_base;
+        if (constants) {
+            constants->ls_stride = runtime.sw.tcs.ls_stride;
+            constants->hs_cp_stride = runtime.sw.tcs.hs_output_cp_stride;
+        }
+    } else if (inputs.hw_stage == HwStage::Vertex && inputs.sw_stage == SwStage::TessellationEval) {
+        runtime.sw.tes.hs_output_cp_stride = inputs.runtime.sw.tes.hs_output_cp_stride;
+        if (constants) {
+            constants->ls_stride.reset();
+            constants->hs_cp_stride = runtime.sw.tes.hs_output_cp_stride;
+        }
+    } else {
+        throw std::runtime_error{"unsupported owned tessellation semantic stage"};
+    }
+    return true;
+}
+
 const std::optional<Gcn::FetchShaderData>& CompileSnapshotFetch(const CompileSnapshot& inputs) {
     return inputs.fetch;
 }
