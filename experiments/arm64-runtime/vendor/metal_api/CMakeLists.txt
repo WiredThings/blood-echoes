@@ -997,7 +997,7 @@ if(APPLE)
     add_executable(texture-cache-views-test EXCLUDE_FROM_ALL ../tests/test_texture_cache_views.mm)
     target_compile_options(texture-cache-views-test PRIVATE -UNDEBUG -fPIC -fobjc-arc
         -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/bbport_platform.h)
-    target_include_directories(texture-cache-views-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/half/include)
+    target_include_directories(texture-cache-views-test PRIVATE shim layer ../../src shadps4 ${SHADER_INCLUDE} third_party/half/include)
     target_link_options(texture-cache-views-test PRIVATE -Wl,-export_dynamic)
     target_link_libraries(texture-cache-views-test PRIVATE bbgpu "-framework Metal" "-framework Foundation")
 endif()
@@ -1016,6 +1016,6 @@ target_include_directories(mtl-pass-continuation-test PRIVATE shim shadps4)
 target_link_libraries(mtl-pass-continuation-test PRIVATE Vulkan::Headers)
 
 add_executable(remote-lifetime-test EXCLUDE_FROM_ALL ../tests/test_remote_lifetime.cpp shim/bbport_resource_lifetime.cpp)
-target_include_directories(remote-lifetime-test PRIVATE shim)
+target_include_directories(remote-lifetime-test PRIVATE shim ../../src)
 
 target_compile_options(remote-lifetime-test PRIVATE -UNDEBUG)

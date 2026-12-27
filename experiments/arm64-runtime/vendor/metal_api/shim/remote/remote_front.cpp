@@ -45,6 +45,7 @@
 #include "core/libraries/videoout/driver.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/platform.h"
+#include "core/emulator_settings.h"
 #include "remote/bb_control.h"
 #include "remote/bb_lifetime_reclaim.h"
 #include "remote/bb_live_payload_front.h"
@@ -729,7 +730,17 @@ void SubmitGfx(std::span<const u32> dcb, std::span<const u32> ccb) {
                      "large to forward; dropped\n", dcb.size(), ccb.size());
         return;
     }
-    g.channel->Send(MsgSubmitGfx, &message, u32(sizeof(SubmitGfxArgs) + words * 4));
+    const u32 size = u32(sizeof(SubmitGfxArgs) + words * 4);
+    // Shared spans travel by address. The guest can reuse them on return, but
+    // Liverpool takes its private copy only in the receiver. Its handler replies
+    // after enqueueing that copy, without waiting for GPU execution or a fence.
+    const bool borrowed = (message.args.dcb_dwords && !message.args.inline_dcb) ||
+                          (message.args.ccb_dwords && !message.args.inline_ccb);
+    if (borrowed && EmulatorSettings.IsCopyGpuBuffers()) {
+        g.channel->Call(MsgSubmitGfx, &message, size, nullptr, 0);
+    } else {
+        g.channel->Send(MsgSubmitGfx, &message, size);
+    }
 }
 
 void SubmitAsc(u32 gnm_vqid, std::span<const u32> acb) {
