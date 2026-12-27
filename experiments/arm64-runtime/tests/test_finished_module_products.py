@@ -63,6 +63,24 @@ class FinishedProducts(unittest.TestCase):
   pool=self.pool();entry=self.find(pool);self.assertEqual(entry,self.entry);self.assertTrue(pool.publish())
   self.assertEqual(pool.counts['verified_geometry'if self.gs else'verified_generic'],1);self.assertEqual(pool.counts['candidate_attempts'],1)
   self.assertEqual({p:p.read_bytes()for p in self.before},self.before);self.assertEqual(json.loads(self.packet.read_text())['automatic_preparation']['cohort'],self.old_cohort)
+ def test_prefix_map_transition_requires_exact_origin_contract_and_current_bytes(self):
+  from game_companion_modules import compiler_contract
+  declared=dict(compiler_contract(self.component),producer_library_sha256=self.component['library_sha256'])
+  entry=dict(self.entry,module_compilation_contract=declared)
+  (self.origin/'index.json').write_text(json.dumps(dict(schema=1,compiler_identity=self.origin.name,modules={self.uid:entry})))
+  def mapped():return self.pool(component=self.comp(module='7'*64,library='8'*64))
+  self.assertIsNone(self.find(mapped()))
+  with patch.multiple(m,_PRIOR_MODULE='1'*64,_PRIOR_LIBRARY='2'*64,_MAPPED_MODULE='7'*64,_MODULE_ABI=layout_abi_identity(self.layout)):
+   pool=mapped()
+   self.assertEqual(self.find(pool),entry);self.assertTrue(pool.publish())
+   for field in ('module','serialization_abi','producer_library_sha256'):
+    bad=dict(entry,module_compilation_contract=dict(declared,**{field:'9'*64}))
+    with self.assertRaises(ValueError):mapped().verify(self.uid,bad,self.unit,self.stage,self.static)
+   self.assertIsNone(self.find(self.pool(component=self.comp(module='9'*64))))
+   self.assertIsNone(self.find(mapped(),static=dict(self.static,code_sha256='f'*64)))
+   (self.origin/'nonce').write_text('e'*64);self.assertIsNone(self.find(mapped()))
+   (self.origin/'nonce').write_text('c'*64)
+   Path(entry['spirv']).write_bytes(b'changed');self.assertIsNone(self.find(mapped()))
  def test_actual_new_math_spirv_does_not_reuse_declared_old_product(self):
   path=Path(self.stage['spirv']['path']);path.write_bytes(path.read_bytes()+b'changed math emission');stage=copy.deepcopy(self.stage);stage['spirv'].update(sha256=file_sha(path),bytes=path.stat().st_size)
   self.assertIsNone(self.find(stage=stage))

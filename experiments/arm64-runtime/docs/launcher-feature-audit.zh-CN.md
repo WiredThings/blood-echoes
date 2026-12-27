@@ -34,7 +34,7 @@ A→A+B→A→原版→无关按键设置五轮实际场景均完成，到场景
 | Rosetta安装检查 | 原`checkOptimizedEngine`对所有正式布局包都要求Rosetta，不能在无Rosetta的新Mac使用FEX包 | FEX声明之外还检查CPU/host/GPU和准备器实际薄ARM64 Mach-O类型；通过才不要求Rosetta。旧包检查保留，错误架构/不完整包仍明确阻止 |
 | Vulkan兼容入口 | 当前隔离FEX组件只有Metal路线，原UI仍可选择Vulkan并尝试启动 | 按所选组件能力禁用不支持的入口并解释；不修改已存renderer值，不假装支持Vulkan |
 | 自动本机准备 | 新流程没有UI信息，易与旧二进制归档开关混淆 | 显示默认自动准备的只读说明；不增加关闭开关。缺Toolchain仍由原准备代码明确回退，不声称每个组合已提前建好 |
-| 最近staging复用 | QA extraEnv已启用，UI原无该实验选项 | 新增`BB_MTL_HOT_STAGING_REUSE`默认关闭实验开关，仅在引擎显式声明recent-staging-reuse时显示并传递；旧引擎隐藏但保留偏好。原迁移逻辑导入已有明确开发值，显式UI值优先，不改原容量/fence |
+| 最近staging复用 | QA extraEnv已启用，UI原无该实验选项 | `BB_MTL_HOT_STAGING_REUSE` 默认开启，优先使用近期缓冲以便闲置块释放底层存储，仅在引擎显式声明recent-staging-reuse时显示并传递；旧引擎隐藏但保留偏好。原迁移逻辑导入已有明确开发值，显式UI值优先，不改原容量/fence |
 | System扩展菜单 | 原PatchImage在prologue不符时关闭扩展继续，ARM无stubs即整次退出 | 只准入原算法正常返回、零callback/零分配尝试/零安装入口的无副作用路径。其余异常/部分工作仍失败；不复制原prologue判断 |
 | 日志架构文字 | 原脚本在FEX仍输出Rosetta game | 仅在ARM兼容模式输出FEX game runtime；旧分支原输出保留。原16脚本冻结准入仅新增这一精确日志修正，不放开任意脚本改动 |
 | QA使用旧GUI | 原QA生成器固定复制历史GUI产物 | 组包要求显式指定本次`--launcher-products`，检查ARM64并复制本次UI/三语资源，记录可执行SHA；不把后端更新当UI也已更新 |
@@ -82,7 +82,7 @@ A→A+B→A→原版→无关按键设置五轮实际场景均完成，到场景
 | BB_MTL_INLINE_UPDATES | 关 | mtl_runtime.mm |
 | BB_MTL_RELAXED_MATH | 关 | mtl_shader.mm；关联STRICT_FLOAT=0；结果可变，仍实验 |
 | BB_MTL_PERSIST_WARM_ARCHIVE | 关 | mtl_pso_cache.mm / mtl_pipeline_cache.mm；必须有效ARCHIVE_COMPATIBILITY_ID |
-| BB_MTL_HOT_STAGING_REUSE | 关 | mtl_runtime.mm；DeviceLocal recent复用，原容量/完成fence |
+| BB_MTL_HOT_STAGING_REUSE | 开 | mtl_runtime.mm；DeviceLocal recent复用，原容量/完成fence |
 
 旧binary archive不控制新本机`.metallib`准备或正常路径owned capture。关闭它不会关闭新默认流程，也不会删除旧文件。TEXTURE_RELEASED_STORAGE仍在CPU明确禁用，未包装成可开功能。硬件TSO和三个context缺口仍不作为可用产品开关。
 

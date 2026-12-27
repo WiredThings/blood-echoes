@@ -72,10 +72,13 @@ final class MetalOptimizationTests: XCTestCase {
         let name = "bbport.recent-staging.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertEqual(MetalOptimizations.defaults["BB_MTL_HOT_STAGING_REUSE"], false)
+        XCTAssertEqual(MetalOptimizations.defaults["BB_MTL_HOT_STAGING_REUSE"], true)
         defaults.set(["BB_MTL_DIRECT_COPY": true], forKey: "metalOptimizations")
-        defaults.set("BB_MTL_HOT_STAGING_REUSE=1", forKey: "extraEnv")
         let runtime = LauncherRuntime(supportsRecentStagingReuse: true)
+        XCTAssertEqual(OptimizedProfile(prefs: LauncherPrefs(), game: GameSettings(), runtime: runtime).environment["BB_MTL_HOT_STAGING_REUSE"], "1")
+        defaults.set("BB_MTL_HOT_STAGING_REUSE=0", forKey: "extraEnv")
+        XCTAssertEqual(LauncherPrefs.load(from: defaults).metalOptimizations["BB_MTL_HOT_STAGING_REUSE"], false)
+        defaults.set("BB_MTL_HOT_STAGING_REUSE=1", forKey: "extraEnv")
         var prefs = LauncherPrefs.load(from: defaults)
         XCTAssertEqual(prefs.metalOptimizations["BB_MTL_HOT_STAGING_REUSE"], true)
         var profile = OptimizedProfile(prefs: prefs, game: GameSettings(), runtime: runtime)
@@ -93,8 +96,8 @@ final class MetalOptimizationTests: XCTestCase {
         let optionalHost = MetalOptimizations.nativeHostAvailable ? 1 : 0
         XCTAssertEqual(MetalOptimizations.all.count, 37 + optionalHost)
         XCTAssertEqual(Set(MetalOptimizations.all.map(\.id)).count, 37 + optionalHost)
-        XCTAssertEqual(MetalOptimizations.adopted.count, 22 + optionalHost)
-        XCTAssertEqual(MetalOptimizations.optionalExperiments.count, 15)
+        XCTAssertEqual(MetalOptimizations.adopted.count, 23 + optionalHost)
+        XCTAssertEqual(MetalOptimizations.optionalExperiments.count, 14)
         let prefs = LauncherPrefs()
         var game = GameSettings(); game.upscaler = "metalfx"
         let env = OptimizedProfile(prefs: prefs, game: game).environment

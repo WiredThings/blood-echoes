@@ -20,6 +20,14 @@ from prepare_game_psos import dyld_gpu_image,verify_loaded_gpu
 
 ROOT_POLICY='selected-owned-gpu/automatic-game-inputs-v1'
 MAX_RECORDS=100000
+# Reviewed release transition to prefix-mapped builds. These IDs only
+# nominate old generic packets for the full byte checks in verify(). Never
+# alias a compiler, SPIR-V cache key, pipeline, or static variant globally.
+_PRIOR_MODULE='f88d252a3b6710efc9f96b5f4c1c33279a1c2e49dbdf9ce6fe3795be6f72dc9e'
+_PRIOR_LIBRARY='eb964fb2b481fdcc1e0660c6445fa2029390f1726e2abd896b24d7b5b6cab80c'
+_MAPPED_MODULE='76769c3038feab96420cff8652b08e7bbbf3fd00db5974ec898fe0d611d16a41'
+_MODULE_ABI='75ee625f4de9d19a811717d4d70c4b563e7125923764daddea69143c6759dcbe'
+
 class NativeModuleRejected(ValueError):
  """A clean refusal; only immutable translation differences are persistent."""
  @property
@@ -246,14 +254,15 @@ class FinishedModules:
   refs.extend(row['reference']for row in p.get('projection_source_keys',[]))
   return refs
  def _matching_contract(self, declared):
-  return (isinstance(declared, dict) and set(declared) == set(self.contract) | {'producer_library_sha256'}
-          and {key: declared[key] for key in self.contract} == self.contract
-          and type(declared['schema']) is int
-          and isinstance(declared['producer_library_sha256'], str)
-          and re.fullmatch('[0-9a-f]{64}', declared['producer_library_sha256']) is not None)
+  if not isinstance(declared,dict) or not self.contract or type(declared.get('schema')) is not int:return False
+  producer=declared.get('producer_library_sha256')
+  if not isinstance(producer,str) or not re.fullmatch('[0-9a-f]{64}',producer):return False
+  if declared==dict(self.contract,producer_library_sha256=producer):return True
+  return (self.contract['module']==_MAPPED_MODULE and self.contract['serialization_abi']==_MODULE_ABI
+          and declared==dict(self.contract,module=_PRIOR_MODULE,producer_library_sha256=_PRIOR_LIBRARY))
 
  def verify(self,uid,entry,unit,stage,static):
-  """Full exact current inputs, original provenance, SAME actual compiler."""
+  """Full exact current inputs, original provenance and verified compiler compatibility."""
   from geometry_packet_admission import verify_stage_binding,verify_receipt
   self._load();need(self.value is not None,'witnessed module compatibility required')
   current_refs=dict(profile=unit['profile']['reference'],metadata=stage['metadata'],spirv=stage['spirv'],static=static,key=unit.get('key',{}).get('reference')if stage['logical_stage']=='vertex'else None)
@@ -272,7 +281,17 @@ class FinishedModules:
   raw,_=self._read(packet_path,limit=256*1024,expected=entry['packet_sha256']);p=json.loads(raw)
   need(self._stamp(packet_path) == packet_pin, 'original module packet changed during read')
   publication=p['automatic_preparation'];need(set(publication)=={'schema','nonce','cohort'}and type(publication['schema'])is int and publication['schema']==1 and all(isinstance(publication[k],str)and len(publication[k])==64 and all(x in'0123456789abcdef'for x in publication[k])for k in('nonce','cohort')),'original automatic publication')
-  need(compiler_identity(self.component,self.component['library_sha256'],self.layout,publication['cohort'])==origin.name,'original same actual compiler domain')
+  expected=compiler_identity(self.component,self.component['library_sha256'],self.layout,publication['cohort'])
+  if declared is not None and declared['module']!=self.contract['module']:
+   # Preserve the actual producer namespace and nonce. Static derivations,
+   # marker-equivalent outputs and companion proofs are not generic modules.
+   need(p['kind'] in ('owned-gcn-module-input','owned-gcn-fetch-projection-module-input',
+                      'owned-gcn-tessellation-module-input','owned-gcn-geometry-module-input')
+        and 'static_derivation' not in p and p['expected_spirv']['sha256']==stage['spirv']['sha256'],
+        'original generic module must match the current observed SPIR-V')
+   expected=digest(dict(schema=3,recipe='module-compilation-compatibility',
+       native_module_domain=declared['module'],layout=layout_abi_identity(self.layout),cohort=publication['cohort']))
+  need(expected==origin.name,'original same actual compiler domain')
   from incremental_file_hashes import stat_stamp
   nonce_path=origin/'nonce';ns=nonce_path.lstat();need(nonce_path==nonce_path.resolve(strict=True)and stat.S_ISREG(ns.st_mode)and ns.st_uid==os.getuid()and ns.st_nlink==1 and not ns.st_mode&0o022,'private original namespace nonce')
   nonce_pin=stat_stamp(ns)
@@ -439,7 +458,9 @@ def run_module(component,packet,output,case,gpu,nonce,cohort,check,identity):
   proc=subprocess.Popen([str(component['module_consumer']),str(packet),str(output)],stdout=stdout,stderr=stderr,env=env,start_new_session=True)
   try:
    while proc.poll()is None:
-    check();need(time.monotonic()-start<=30,'module compiler30s budget');need(out.stat().st_size+err.stat().st_size<=8*1024*1024,'module output budget');time.sleep(.05)
+    check();need(time.monotonic()-start<=30,'module compiler30s budget');need(out.stat().st_size+err.stat().st_size<=8*1024*1024,'module output budget')
+    try:proc.wait(timeout=.05)
+    except subprocess.TimeoutExpired:pass
   finally:
    if proc.poll()is None:
     os.killpg(proc.pid,signal.SIGTERM)

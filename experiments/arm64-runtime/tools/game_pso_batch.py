@@ -84,6 +84,9 @@ class Worker:
   need(polled is None,'batch exited before request')
   try:self.proc.stdin.write(raw);self.proc.stdin.flush()
   except (BrokenPipeError,OSError)as error:raise Refused('batch input closed before request')from error
+  # Warm native hits often finish in milliseconds. Back off only while
+  # waiting for an actual compile, retaining the same checks and deadline.
+  delay=.002
   while True:
    self.check()
    if self.clock()-self.start>=self.seconds:raise Deferred('preparation time budget')
@@ -102,7 +105,8 @@ class Worker:
    if code is not None:
     if code in(70,79):raise Stopped('native worker protection/interruption')
     raise Refused('batch exited before complete recipe response')
-   time.sleep(.05)
+   time.sleep(delay)
+   delay=min(.05,delay*2)
  def close(self,*,abort=False):
   if self.closed:return
   self.closed=True

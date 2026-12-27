@@ -202,3 +202,31 @@ class SelectedBatches(unittest.TestCase):
   again=self.dispatch(manifest,rows,native,2)
   self.assertTrue(verified_completion_schedule(again))
   self.assertEqual(again['unique_units'],25)
+
+class BatchResponseWait(unittest.TestCase):
+ def test_partial_frame_backoff_and_cancellation(self):
+  import game_pso_batch as batch
+  from unittest.mock import Mock
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp).resolve()
+   proc=Mock(pid=17);proc.poll.return_value=None
+   with patch.object(batch.subprocess,'Popen',return_value=proc):
+    w=batch.Worker(executable=root/'fake',phase='record',allow_compile=False,environment={},root=root,
+                   check=lambda:None,clock=lambda:0,start=0,seconds=1,wait=None)
+   self.addCleanup(w.stream.close)
+   def submit():return w.request(packet=root/'packet',packet_sha256='1'*64,scratch=root,ordinal=1)
+   waits=[]
+   def respond(delay):
+    waits.append(delay)
+    frame=json.loads(proc.stdin.write.call_args.args[0])
+    fields={k:frame[k]for k in ('schema','sequence','request_id','packet_sha256')}
+    if len(waits)==1:
+     w.stream.write('GAME_PSO_BATCH_BEGIN '+json.dumps(fields)+'\nGAME_PSO_RESULT {}\nGAME_PSO_BATCH_END '+json.dumps(dict(fields,exit=0)))
+    if len(waits)==7:w.stream.write('\n')
+    w.stream.flush()
+   with patch.object(batch.time,'sleep',respond):
+    self.assertEqual(submit()['exit'],0)
+   self.assertEqual(waits,[.002,.004,.008,.016,.032,.05,.05])
+   w.clock=lambda:1
+   with self.assertRaises(batch.Deferred):submit()
+   self.assertEqual(w.count,1)
