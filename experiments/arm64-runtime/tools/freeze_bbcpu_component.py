@@ -1,4 +1,4 @@
-"""Add an independent bbcpu execution kit to a fresh isolated QA stage only.
+"""Add an independent bbcpu execution kit to a fresh application stage.
 
 The original QA packager still owns the launcher, saves, scripts and renderer.
 No compiled game code is included. Local producer sources are a frozen closure
@@ -53,6 +53,23 @@ def freeze(stage,*,repository,build,game,toolchain,search_dirs):
     native_path.write_text(json.dumps(native,sort_keys=True,indent=2)+'\n')
     return result
 
+def cpu_export(game,abi_doc,env):
+    contract=json.loads(subprocess.check_output([str(game),'--cpu-backend-contract'],env=env,text=True,timeout=15))
+    need(contract.get('schema')==1 and contract.get('backend')=='bbcpu'and contract.get('abi')==5 and contract.get('native_tsc')is True and
+         contract.get('header_contract_sha256')==abi_doc['header_contract_sha256'],'actual game host and selected CPU tools have different ABI contracts')
+    return contract.get('runtime_image_export',0)
+
+def verify_packaged_cpu(stage,profile):
+    from launcher_runtime_profile import capability_environment
+    game=stage/'bin/Bloodborne bbcpu Game.app/Contents/MacOS/bb-probe-metal'
+    abi=json.loads(owned(stage/'bin/bbcpu-tools/bbcpu-abi-identity.json').read_bytes())
+    with capability_environment(None,profile=profile,prefix='bbcpu-host-contract-') as env:
+        base=Path(env['HOME'])
+        gpu=base/'arm64-native-v1'
+        gpu.mkdir(mode=0o700)
+        env.update(BB_ARM_GPU_BASE_DIR=str(base),BB_GPU_USER_DIR=str(gpu))
+        need(cpu_export(game,abi,env)==1,'packaged CPU must support runtime export')
+
 def assemble_kit(stage, *, repository, build, game, toolchain, search_dirs, scratch, native):
     # Used only on a new, empty component destination. The caller seals the outer app.
     target = stage/'BBCPU-COMPONENT.json'
@@ -61,14 +78,14 @@ def assemble_kit(stage, *, repository, build, game, toolchain, search_dirs, scra
     symbols=subprocess.check_output(['/usr/bin/nm','-gU',str(game)],text=True)
     need('_bbcpu_run'in symbols and 'FEXCore'not in symbols,'whole independent bbcpu host required')
     abi_doc=json.loads(owned(build/'bbcpu-abi-identity.json').read_bytes())
-    # The unchanged linked Metal library admits its data directory before
-    # main(), including read-only ABI queries. Reuse the existing scalar
-    # capability scope; never weaken that constructor's admission for a probe.
-    from launcher_runtime_profile import capability_environment
-    with capability_environment(scratch,qa_root=scratch,prefix='bbcpu-host-contract-')as env:
-        contract=json.loads(subprocess.check_output([str(game),'--cpu-backend-contract'],env=env,text=True,timeout=15))
-    need(contract.get('schema')==1 and contract.get('backend')=='bbcpu'and contract.get('abi')==5 and contract.get('native_tsc')is True and
-         contract.get('header_contract_sha256')==abi_doc['header_contract_sha256'],'actual game host and selected CPU tools have different ABI contracts')
+    # A production host admits its own packaged role before main(). Verify
+    # this required export on the relocated host once both CPU roles are sealed.
+    if native['production']:
+        runtime_export=1
+    else:
+        from launcher_runtime_profile import capability_environment
+        with capability_environment(scratch,qa_root=scratch,prefix='bbcpu-host-contract-') as env:
+            runtime_export=cpu_export(game,abi_doc,env)
     app=stage/'bin/Bloodborne bbcpu Game.app';need(not app.exists(),'preserve existing CPU applications')
     original=stage/'bin/Bloodborne Game.app';meta=plistlib.loads(owned(original/'Contents/Info.plist').read_bytes())
     meta['CFBundleIdentifier']+='.'+'bbcpu';meta['CFBundleExecutable']='bb-probe-metal'
@@ -78,7 +95,7 @@ def assemble_kit(stage, *, repository, build, game, toolchain, search_dirs, scra
     cpu=app/'Contents/MacOS/bb-probe-metal';resolver.copy(game,cpu)
     roles={'cpu':cpu}
     for key,name in dict(preparer='bbcpu-code-preparer',scanner='bbcpu-scan',generator='bbrecomp').items():
-        source=game if key=='preparer'and contract.get('runtime_image_export')==1 else owned(build/name);dest=stage/'bin/bbcpu-tools'/name
+        source=game if key=='preparer'and runtime_export==1 else owned(build/name);dest=stage/'bin/bbcpu-tools'/name
         resolver.copy(source,dest);roles[key]=dest
     abi=stage/'bin/bbcpu-tools/bbcpu-abi-identity.json';shutil.copy2(owned(build/'bbcpu-abi-identity.json'),abi);roles['abi']=abi
     headers=stage/'bbcpu-headers';header_files={}
@@ -96,7 +113,7 @@ def assemble_kit(stage, *, repository, build, game, toolchain, search_dirs, scra
     subprocess.run(['/usr/bin/codesign','--force','--sign','-',str(app)],check=True,capture_output=True)
     source_root=stage/'bbcpu-producer';sources=freeze_source(repository,source_root)
     doc=dict(schema=2,development_only=not native["production"],backend='bbcpu',default_execution='static',
-             runtime_image_export=contract.get('runtime_image_export',0),
+             runtime_image_export=runtime_export,
              producer_root='bbcpu-producer',producer_entry='experiments/arm64-runtime/tools/bbcpu_static_library.py',producer_files=sources,
              toolchain=toolchain,dependency_headers=header_files,runtime_dependencies={str(path.relative_to(stage)):sha(path)for path in resolver.machos if path not in roles.values()},
              **{name:dict(path=str(path.relative_to(stage)),sha256=sha(path))for name,path in roles.items()})

@@ -30,7 +30,7 @@ def run(cmd,label,cwd=B):
  steps.append({'label':label,'cmd':cmd});print(label+' passed',flush=True)
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines();link=list(base['link'])
 sources=[('shadps4/video_core/frame_capture.cpp','frame_capture.cpp.o'),('shadps4/video_core/rasterizer_core.cpp','rasterizer_core.cpp.o'),('shadps4/video_core/rasterizer_core_pipe.cpp','native-rasterizer_core_pipe.o'),('shadps4/video_core/texture_cache/texture_cache.cpp','native-texture_cache.o')]
-old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+old='/path/to/historical-workspace/work/bbport-mac-optimized/engines/metal/gpu'
 try:
  for n,(rel,suffix)in enumerate(sources):
   cmd=next(shlex.split(x)for x in commands if x.startswith(('/usr/bin/c++','/usr/bin/clang++'))and x.endswith('/'+rel))

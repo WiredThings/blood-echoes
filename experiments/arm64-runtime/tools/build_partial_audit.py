@@ -40,7 +40,7 @@ fixed.write_text('#include "bb_stutter_audit.h"\n'+before.replace(old,new))
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines()
 rel='shadps4/video_core/texture_cache/texture_cache.cpp'
 cmd=next(shlex.split(x)for x in commands if x.startswith(('/usr/bin/c++','/usr/bin/clang++'))and x.endswith('/'+rel))
-old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+old='/path/to/historical-workspace/work/bbport-mac-optimized/engines/metal/gpu'
 cmd=[x.replace(old,str(M))for x in cmd];cmd[1:1]=['-I'+str(P/'src'),'-I'+str(M/'shadps4/video_core/texture_cache')]
 obj=e/'texture_cache.o';cmd[cmd.index('-o')+1]=str(obj);cmd[cmd.index('-MF')+1]=str(obj.with_suffix('.d'));cmd[-1]=str(fixed)
 with(e/'build.log').open('w')as log:

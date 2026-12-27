@@ -228,6 +228,9 @@ def _assemble(*,repository,native_source,build_root,renderer_build,cpu_build,
         add_cpu(c, engine, native, work, search)
     write(engine/'NATIVE-METAL.json',native)
     with packaging_capabilities(engine,scratch_parent=work) as caps:
+        if c['static']:
+            from freeze_bbcpu_component import verify_packaged_cpu
+            verify_packaged_cpu(engine,caps)
         component=finalize_inputs(engine,candidate,admission_root=c['root'],runtime_profile=caps,production=True)
         load_component(engine,runtime_profile=caps)
     if component.get('catalogue_scoped_source_schema')==1:
