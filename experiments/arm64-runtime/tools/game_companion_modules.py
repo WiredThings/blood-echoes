@@ -567,38 +567,57 @@ def _route_prefix(raw,size):
 def _peer_source_candidates(*,registry_context,context,gpu,root,profiles,targets,required_code,counts,gaps,check):
  registry_root,registry,_=registry_context;_register_legacy_source_hints(gpu,root,registry,counts,check)
  current=_source_receipt(directory(Path(context['capture_root'])))
+ # Old metadata can rule out a route, never prove one. Only check journal
+ # histories that could pair with a missing target in this pass.
+ def route(identity):
+  return tuple(identity[k]for k in ('source_game_sha256','source_producer_compiler_sha256','source_abi_sha256','profile_canonical_sha256'))
+ def hints(key):
+  return registry['source_products'].get(digest(list(key)),[])[:64]
+ wanted=set()
+ for key,target in targets.items():
+  check()
+  if not target:continue
+  for hint in hints(key):
+   try:wanted.add(route(hint['routing']))
+   except(KeyError,TypeError):continue
+ if not wanted:return
  routes=collections.defaultdict(dict)
  for histories in progress_items('shader-history',registry['inventories'].values()):
   for name,saved in histories.items():
-   try:
-    source=_source_receipt(directory(Path(name)))
-    if not unchanged(saved['history'],[Path(name)])or not _inventory_identity_current(saved,source):continue
-    identity=saved['source_identity'];key=tuple(identity[k]for k in('source_game_sha256','source_producer_compiler_sha256','source_abi_sha256','profile_canonical_sha256'))
-    routes[key][source['receipt_sha256']]=(source,saved)
-   except(OSError,ValueError,KeyError,TypeError):continue
- for key,target in progress_items('shader-history',targets.items()):
-  if not target:continue
-  for hint in registry['source_products'].get(digest(list(key)),[])[:64]:
    check()
    try:
+    key=route(saved['source_identity'])
+    if key not in wanted:continue
+    source=_source_receipt(directory(Path(name)))
+    if not unchanged(saved['history'],[Path(name)])or not _inventory_identity_current(saved,source):continue
+    routes[key][source['receipt_sha256']]=source
+   except(OSError,ValueError,KeyError,TypeError):continue
+ verified_indexes={}
+ for key,target in progress_items('shader-history',targets.items()):
+  if not target:continue
+  for hint in hints(key):
+   check()
+   try:
+    choices=routes.get(route(hint['routing']),{})
+    need(len(choices)==1,'no unique proved original peer receipt')
+    source=next(iter(choices.values()))
     need(hint['profile_sha256']==key[-1]and hint['facts']['code_sha256']==required_code[key],'current target/source hint compatibility')
     need(_proof_pins(hint['metadata_files'])==hint['metadata_files'],'original source hint changed')
-    index=registry['source_indexes']['files'][hint['source_index']];need(unchanged(index['history'],[Path(hint['source_index']).parent]),'original source hint history unavailable')
+    name=hint['source_index'];index=registry['source_indexes']['files'][name]
+    if name not in verified_indexes:verified_indexes[name]=unchanged(index['history'],[Path(name).parent])
+    need(verified_indexes[name],'original source hint history unavailable')
     original=directory(Path(hint['source_root']));need(not original.stat().st_mode&0o022,'owned original compound directory')
     # The old root's CURRENT receipt may describe another producer. It is not
     # consumed by peer replay; record its failure without relabelling it as B.
     original_receipt={}
     try:original_receipt=_source_receipt(original)
     except(OSError,ValueError,KeyError,TypeError)as error:original_receipt=dict(error=str(error)[:256]);counts['source_peer_local_receipt_unavailable']+=1
+    need(source['receipt_sha256']!=original_receipt.get('receipt_sha256'),'ordinary source receipt already matches')
     source_history=query([original]);compound=original/'fetch-compiler-companions-v1'/(hint['facts']['companion_key']+'.befetchc')
     routing=_compound_route(compound,counts);need(routing==hint['routing'],'original source route differs from prior exact native metadata')
-    route_key=tuple(routing[k]for k in('source_game_sha256','source_producer_compiler_sha256','source_abi_sha256','profile_canonical_sha256'))
-    choices=routes.get(route_key,{})
-    need(len(choices)==1,'no unique proved original peer receipt')
-    source,saved=next(iter(choices.values()));peer=directory(Path(source['path']))
-    need(source['receipt_sha256']!=original_receipt.get('receipt_sha256'),'ordinary source receipt already matches')
+    peer=directory(Path(source['path']))
     peer_history=query([peer]);counts['source_peer_receipt_matches']+=1
-    yield registry_root,registry,original,source,current,key[-1],[hint['facts']],dict(receipt_root=peer,source_histories=[([original],source_history),([peer],peer_history)],route=routing,provenance=dict(original_root=str(original),original_current_receipt=original_receipt,peer_receipt_root=str(peer),peer_receipt_sha256=source['receipt_sha256'],compound=str(compound),routing=routing,source_index=hint['source_index']))
+    yield registry_root,registry,original,source,current,key[-1],[hint['facts']],dict(receipt_root=peer,source_histories=[([original],source_history),([peer],peer_history),([Path(name).parent],index['history'])],route=routing,provenance=dict(original_root=str(original),original_current_receipt=original_receipt,peer_receipt_root=str(peer),peer_receipt_sha256=source['receipt_sha256'],compound=str(compound),routing=routing,source_index=hint['source_index']))
    except(OSError,ValueError,KeyError,TypeError)as error:
     gaps['source-peer: '+str(error)[:256]]+=1
 

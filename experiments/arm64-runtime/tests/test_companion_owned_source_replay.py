@@ -266,6 +266,19 @@ class PeerReceiptRouting(unittest.TestCase):
    for key in('native_module_compiled','expected_spirv_equal','runtime_after_equal','canonical_specialization_equal','program_base_from_owned_snapshot','current_generated_srt_verified','target_canonical_specs_verified'):result[key]=True
    (out/'module.spv').write_bytes(Path(f.e['spirv']).read_bytes());(out/'canonical-spec.bin').write_bytes(b'authored typed canonical')
   (out/'result.json').write_text(json.dumps(result));c.validate_call(0,result,out,p);return result
+ def test_no_matching_peer_skips_per_target_history_queries(self):
+  self.peer.rename(self.f.base/'absent-peer')
+  with patch.object(c,'_compound_route',side_effect=AssertionError('no eligible peer')):
+   report,ready=self.f.replay()
+  self.assertFalse(ready)
+  self.assertEqual(report['counts']['source_peer_replay_attempts'],0)
+ def test_changed_legacy_index_during_routing_prevents_freeze(self):
+  original=c._compound_route
+  def changed(path,counts):
+   result=original(path,counts);self.legacy_index.write_bytes(b'changed');return result
+  with patch.object(c,'_compound_route',side_effect=changed):report,ready=self.f.replay()
+  self.assertFalse(ready)
+  self.assertEqual(report['counts']['source_peer_replay_attempts'],0)
  def test_empty_peer_native_receipt_pairs_original_compound_without_rewriting_sources(self):
   report,ready=self.f.replay();self.assertIn(self.f.key,ready,report)
   self.assertEqual(report['counts']['source_peer_receipt_matches'],1);self.assertEqual(report['counts']['source_peer_replay_attempts'],1);self.assertEqual(report['counts']['source_peer_replay_completed'],1)

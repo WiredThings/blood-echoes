@@ -174,6 +174,10 @@ REVIEWED_FORMAL_PATH_SCHEDULE_ALIASES={
 # Preserve the previous schedule only for these exact source changes; a
 # later change to required module preparation still changes the proof key.
 REVIEWED_MODULE_ADMISSION_SCHEDULE_ALIASES={
+    # Only filters impossible peer routes and shares same-pass index checks.
+    # Frozen source and native replay remain mandatory for selected candidates.
+    ('game_companion_modules.py','b0a0bb603915234ca97f7953f2968b91104790425ca7c605c2d488811646afe4'):
+    'd82b273ba0708cff7902f89cda62288fe87bde4ba82621254608ef39411ff49b',
     # Count-only wrappers yield the original items in order. No changes to
     # compiler inputs, admission or completion. Keep unrelated edits distinct.
     ('game_companion_modules.py','70fad602f52c627ae68145392ff638bd345bcfc6decff924568d2adbe5e9b083'):
@@ -1345,8 +1349,6 @@ def _inventory(scope,context,check):
                     if p!=p.resolve(strict=True)or s.st_uid!=os.getuid()or s.st_mode&0o022:raise ValueError('unsafe warm product')
                     if stat.S_ISDIR(s.st_mode):row=['directory',s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid]
                     elif stat.S_ISREG(s.st_mode)and s.st_nlink==1 and 0<=s.st_size<=256*1024*1024:
-                        total+=s.st_size
-                        if total>1024*1024*1024:raise ValueError('warm product byte budget')
                         if _runtime_progress_output(p,scope):
                             if not _safe_runtime_progress(p,scope):raise ValueError('unsafe native progress output')
                             row=['runtime-progress-output',s.st_mode,s.st_uid,s.st_gid]
@@ -1357,7 +1359,12 @@ def _inventory(scope,context,check):
                             preference=startup_preference(p,check)
                             if preference is None:raise ValueError('invalid prepared artifact preference')
                             row=['preference',preference,s.st_mode,s.st_uid,s.st_gid]
-                        else:row=['file',*file_sha(p),s.st_mode,s.st_uid,s.st_gid]
+                        else:
+                            # Charge only bytes actually hashed. The renderer's mutable
+                            # main archives above are metadata-only, unlike recipe archives.
+                            total+=s.st_size
+                            if total>1024*1024*1024:raise ValueError('warm product byte budget')
+                            row=['file',*file_sha(p),s.st_mode,s.st_uid,s.st_gid]
                     else:raise ValueError('nonplain warm product')
                     if writer is None and len(rows)>=256:
                         writer=Writer(context,check)

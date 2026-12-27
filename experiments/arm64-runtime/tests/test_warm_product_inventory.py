@@ -17,6 +17,20 @@ class LargeInventory(unittest.TestCase):
   self.addCleanup(writer.close)
   for path,row in quick._inventory(scope,f.f.context,lambda:None).items():writer.add(path,row)
   return writer.finish(),scope
+ def test_runtime_outputs_do_not_consume_the_input_hash_budget(self):
+  f=self.f
+  scope=quick._warm_products(f.f.gpu,quick.warm_binding(f.bound),f.f.context,f.local)
+  parent=f.runtime_archive().parent
+  for n in range(5):
+   with (parent/f'pipelines-v3-{n:064x}.binaryarchive').open('wb') as stream:stream.truncate(256*1024*1024)
+  rows=quick._inventory(scope,f.f.context,lambda:None)
+  self.assertEqual(rows[str(parent/f'pipelines-v3-{0:064x}.binaryarchive')][0],'runtime-archive-output')
+  # Real per-recipe bytes are still bounded, even under the same cache root.
+  native=parent/('native-pipeline-artifacts-v1-'+'a'*64);native.mkdir()
+  for n in range(5):
+   (parent/f'pipelines-v3-{n:064x}.binaryarchive').rename(native/f'{n:064x}-{n:064x}-0-0.binaryarchive')
+  with patch.object(quick,'file_sha',return_value=('b'*64,256*1024*1024)):
+   with self.assertRaisesRegex(ValueError,'warm product byte budget'):quick._inventory(scope,f.f.context,lambda:None)
  def test_more_than_old_twenty_thousand_limit_streams_and_queries(self):
   f=self.f
   for i in range(20001):(f.cache/str(i)).write_bytes(b'authored')
