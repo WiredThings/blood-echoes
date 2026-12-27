@@ -1,3 +1,5 @@
+> Historical Rosetta notes. For Blood Echoes 0.2.64 use the [ARM64 build guide](BUILD-ARM64.md). 以下为历史记录，当前版本请使用 ARM64 构建指南。
+
 # Separate ARM64 Metal host
 
 This development path keeps Bloodborne and the runtime in an x86-64 Rosetta process,

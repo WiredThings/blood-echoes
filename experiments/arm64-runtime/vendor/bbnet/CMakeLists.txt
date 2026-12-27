@@ -32,6 +32,9 @@ file(GLOB THD_SOURCES CONFIGURE_DEPENDS thd/*.cpp)
 add_library(bbnet SHARED ${NETWORK_SOURCES} ${THD_SOURCES} "${PROTO_OUT}/shadnet.pb.cc"
     bbnet_glue.cpp mac_module.cpp "${COMMON_ROOT}/shim/common/logging/log.cpp"
     "${COMMON_ROOT}/shim/common/assert.cpp" "${COMMON_ROOT}/shadps4/common/string_util.cpp")
+# Protobuf also exports the general Homebrew include directory. Prefer
+# headers from the same OpenSSL installation as the selected dylibs.
+target_include_directories(bbnet SYSTEM BEFORE PRIVATE "${OPENSSL_INCLUDE_DIR}")
 target_include_directories(bbnet PRIVATE "${REPO}/src" include . "${BBNET_VENDOR}" "${BBNET_VENDOR}/shadnet"
     "${PROTO_OUT}" "${NLOHMANN_INCLUDE}" "${MINIUPNPC_INCLUDE}" third_party/httplib
     "${COMMON_ROOT}/shim" "${COMMON_ROOT}/shadps4" "${COMMON_ROOT}/third_party/imgui")

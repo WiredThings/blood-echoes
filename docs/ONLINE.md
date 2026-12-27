@@ -1,10 +1,10 @@
-# Experimental Mac online integration — 0.2.40
+# The Hunter’s Dream on Apple Silicon — 0.2.64
 
-Blood Echoes 0.2.40 , 2026-10-19. Online is optional and defaults OFF.
+Online play is optional and off by default. See the [user guide](USER_GUIDE.md) and [release notes](release/0.2.64.md). The gameplay observations below are historical. Live online-to-offline F3 recovery and multiplayer were not retested for this package.
 
 ## 使用方法
 
-1. 使用 0.2.40 或更新版本，选择 Metal 后端，在“联网”区开启实验性联网。
+1. 使用 0.2.64 的内置 Metal 后端，在“联网”区开启实验性联网。
 2. 点击网站登录，在 The Hunter’s Dream 的设备授权页登录 Discord 并批准设备码。
    授权码会过期；过期后重新生成。启动器账号状态只代表设备授权完成。
 3. 启动游戏，选择在线模式。游戏内公告和实际搜索结果用于确认游戏服务连接。
@@ -19,7 +19,7 @@ F3 或存档管理器恢复后保持离线，直到主动重新开启联网。�
 
 手动关闭联网时仍会从当前正常存档建立检查点；F3 恢复不会重新生成或覆盖它正在重试的检查点。没有完整正常存档的新角色无法预先生成检查点，可在游戏首次保存完成后用 F2 创建；缺少或校验失败的检查点不能恢复。正常自动存档始终启用。服务器已经提交的留言、统计等不随本地回档撤销。
 
-“存档管理”分“当前存档”与“历史备份”：前者列出当前正常存档和活动快速存档，后者列出备份归档、旧检查点与 F3 恢复前备份。支持打开目录、独立备份、导出与整份恢复；导入 `savedata` 目录只新增备份，不立即替换进度。查看与刷新只读，游戏运行时可打开目录；备份、导出、导入和恢复须先退出游戏。恢复前备份当前进度，校验失败不替换。快速存档内部仍为普通游戏存档，外加校验清单和活动指针。自动历史按 3 份旧检查点、3 份 F3 前副本、5 份自动归档回收，手动及标记保留项目不清理。可选 iCloud Drive 仅同步正常存档，云端恢复沿用离线保护；详见使用指南。开发隔离使用独立 Bundle ID、目录和钥匙串；正式版不扫描 QA 路径。
+“存档管理”分“当前存档”与“历史备份”：前者列出当前正常存档和活动快速存档，后者列出备份归档、旧检查点与 F3 恢复前备份。支持打开目录、独立备份、导出与整份恢复；导入 `savedata` 目录只新增备份，不立即替换进度。查看与刷新只读，游戏运行时可打开目录；备份、导出、导入和恢复须先退出游戏。恢复前备份当前进度，校验失败不替换。快速存档内部仍为普通游戏存档，外加校验清单和活动指针。自动历史按 3 份旧检查点、3 份 F3 前副本、5 份自动归档回收，手动及标记保留项目不清理。可选 iCloud Drive 仅同步正常存档，云端恢复沿用离线保护；详见使用指南。正式版不扫描 QA 存档路径。隔离测试时请先核对 Bundle ID，使用相同标识的副本会共用钥匙串服务。
 
 账号令牌仅保存在当前应用 Bundle ID 对应的 The Hunter’s Dream 钥匙串项，原有标识不变，升级保留登录。设备配对码可点击复制。
 
@@ -29,7 +29,7 @@ The Hunter’s Dream is the only service exposed by the launcher. There is no cu
 
 ## 验证状态
 
-下列游戏内联网结果沿用 0.2.37 隔离测试；存档切换／恢复沿用 0.2.39 自动测试。0.2.40 只新增版本身份和打包验证，合作或入侵仍未验证。
+本次发布验证了联网模块的源码构建与打包，未重新实测真实在线转离线 F3 或多人联机。下列游戏内联网结果沿用 0.2.37 隔离测试；存档切换／恢复沿用 0.2.39 自动测试。0.2.40 只新增版本身份和打包验证，合作或入侵仍未验证。
 
 基础 M4 Mac mini 16 GB，CUSA03173 1.09，社区简体中文，隔离 QA 存档：
 
@@ -53,7 +53,7 @@ shadPS4/bbhost 客户端之间的实时互通。服务状态和配对兼容性�
 - 离线时在 `dlopen` 前返回，不初始化网络模块或网络线程；启动入口删除继承的网络凭据和路由覆盖。
   这保证了模块加载隔离，不替代实际帧率/内存对照。
 - 联网模块独立编译为 ARM64 `libbbnet.dylib`，游戏宿主使用 FEX 或 bbcpu。
-  Metal 渲染库不重新链接，打包校验渲染库哈希不变；现有两级页表、速度图、剔除和资源回收补丁保留。
+  本版从源码编译 Metal 渲染器及两种离线准备工具。
 - 游戏 HTTP/SSL 和必要的 NP、匹配接口交给模块；奖杯、商店和个人资料对话框保留本地处理。
 - 使用 The Hunter’s Dream 后端。TLS 使用系统信任根并校验证书；令牌只附加到明确允许的 THD HTTPS 服务源。
 - 联网时显示在线/离线选择，禁止旧“禁用 HTTP”及“跳过联网选择”补丁的地址覆盖，
@@ -64,7 +64,7 @@ shadPS4/bbhost 客户端之间的实时互通。服务状态和配对兼容性�
 
 移植自 [Supermedo/bloodborne_pc windows 分支](https://github.com/Supermedo/bloodborne_pc/tree/de2e38af055f09f819946951075c6bb119e62ae6/gpu/bbnet)
 的固定提交 `de2e38af055f09f819946951075c6bb119e62ae6`；其中包含 shadPS4/shadnet 和 bbhost 的
-The Hunter’s Dream 适配。原文件哈希及许可证见 `gpu/bbnet/UPSTREAM.json`、`COPYING.bbhost`、
+The Hunter’s Dream 适配。原文件哈希及许可证见 `experiments/arm64-runtime/vendor/bbnet/UPSTREAM.json`、`COPYING.bbhost`、
 `SHADNET-PORT.md`。`vendor-changes.diff` 保留上游的移植记录，Mac 适配差异另见
 `MAC-CHANGES.patch`。保留 GPL 和各依赖许可。
 
@@ -72,8 +72,8 @@ The Hunter’s Dream 适配。原文件哈希及许可证见 `gpu/bbnet/UPSTREAM
 
 ## English summary
 
-Opt-in Metal-only The Hunter’s Dream integration. Device authentication and in-game announcement
-are verified; the user verified chalice search and joining. Message creation/list/deletion was
+Opt-in Metal-only The Hunter’s Dream integration. In earlier tests, device authentication and in-game announcements
+were verified; the user verified chalice search and joining. Message creation/list/deletion was
 exercised locally in the game, without independent delivery confirmation. Glyph lookup, paired
 co-op/invasion and offline performance equivalence remain unverified. Online/offline share formal game saves. Going online archives old checkpoints and seeds a new baseline. F2 works in either mode; every F3 restore starts offline, strips credentials and stays offline until online is explicitly enabled again. A persistent per-save offline marker protects against launcher crashes. Manual offline transitions seed a checkpoint, while F3 retries preserve their target. Legacy formal copies are backed up before one-time migration; QA is never migrated. Tokens stay in the existing THD Keychain item.
 
