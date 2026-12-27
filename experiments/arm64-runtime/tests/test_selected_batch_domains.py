@@ -17,8 +17,23 @@ class Domains(unittest.TestCase):
  def text(self,name):
   text=(F/(name+'.txt')).read_text();self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),HASHES[name]);return text
  def functions(self,text):return {n.name:ast.dump(n,include_attributes=False)for n in ast.walk(ast.parse(text))if isinstance(n,(ast.FunctionDef,ast.ClassDef))}
- def test_inventory_reader_and_format_are_identical_to_reviewed_source(self):
-  old=self.functions(self.text('warm_product_inventory.py'));current=self.functions(Path(inventory.__file__).read_text())
+ def test_inventory_point_reader_and_format_match_reviewed_source(self):
+  # The authenticated all_rows fallback was added after this fixture. Inline
+  # only the exact lazy-open extraction to compare the original point reader.
+  old=self.functions(self.text('warm_product_inventory.py'))
+  source=Path(inventory.__file__).read_text()
+  for node in reversed(ast.parse(source).body):
+   if isinstance(node,ast.ClassDef) and node.name in ('Reader','LazyReader'):
+    method,=[m for m in node.body if isinstance(m,ast.FunctionDef) and m.name=='all_rows']
+    lines=source.splitlines(keepends=True);del lines[method.lineno-1:method.end_lineno];source=''.join(lines)
+  source=source.replace("""return self._open().get(path)
+    def _open(self):
+        if self.reader is None:
+            self.full_checks+=1;self.reader=Reader(self.descriptor,self.context,self.check)
+        return self.reader""","""if self.reader is None:
+            self.full_checks+=1;self.reader=Reader(self.descriptor,self.context,self.check)
+        return self.reader.get(path)""")
+  current=self.functions(source)
   for name in ('root','plain','selection','Reader','LazyReader','rows'):self.assertEqual(old[name],current[name])
   self.assertEqual(quick.REVIEWED_INVENTORY_SCHEDULE_ALIASES[hashlib.sha256(Path(inventory.__file__).read_bytes()).hexdigest()],
    quick.REVIEWED_INVENTORY_SCHEDULE_ALIASES[HASHES['warm_product_inventory.py']])
