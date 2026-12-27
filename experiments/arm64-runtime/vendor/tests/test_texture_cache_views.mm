@@ -225,6 +225,58 @@ static void TestReleasedStorageCache(Fixture& f, bool enabled) {
     std::puts("Released storage ON: cache untracks, unregisters and destroys native views/backing; address reuse gets a fresh UID; no writeback");
 }
 
+static void TestOverwrittenTargets(Fixture& f) {
+    namespace Life = BbResourceLifetime;
+    auto& heap = Life::Get();
+    Life::SetReclaimReady(true);
+    struct Case { ImageId id; u64 uid; u64 address; };
+    std::vector<Case> cases;
+    for (unsigned i = 0; i < 7; ++i) {
+        const u64 address = test_base + 0x100000 + i * 0x10000;
+        auto desc = Desc(address, 64, AmdGpu::ImageType::Color2D, 64);
+        desc.type = TextureCache::BindingType::RenderTarget;
+        const auto size = desc.info.guest_size;
+        std::memset((void*)address, 0x5a, size);
+        auto tag = heap.Allocate(Life::Domain::Heap, address, size);
+        assert(tag);
+        const auto id = f.textures.FindImage(desc);
+        (void)f.textures.FindRenderTarget(id, desc);
+        auto* image = f.textures.TryGetImage(id, 0);
+        assert(image && image->mip_hashes[0] && image->IsTracked());
+        cases.push_back({id, image->image_uid, address});
+        if (i != 2) {
+            assert(heap.Release(tag));
+            if (i != 3) assert(heap.Allocate(Life::Domain::Heap, address, size / 2));
+        }
+        f.textures.InvalidateMemory(address, size);
+        if (i == 6) *reinterpret_cast<u8*>(address + size / 2 - 1) = 0x33;
+        else if (i != 1) std::memset((void*)address, 0x33, size);
+        if (i == 4) image->binding.is_bound = true;
+        if (i == 5) image->flags |= ImageFlagBits::GpuDirty;
+        if (i == 6) image->usage.storage = true;
+    }
+    f.textures.RunGarbageCollector();
+    for (auto c : cases) assert(f.textures.TryGetImage(c.id, c.uid));
+    f.runtime.Finish();
+    for (unsigned i = 0; i < 270; ++i) {
+        f.textures.RunGarbageCollector();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    // Deregistration is immediate. Destruction of the slot waits for a completed submission.
+    for (unsigned i = 0; i < 3; ++i) {
+        f.runtime.Finish();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        f.runtime.RefreshTicks();
+        f.runtime.PopPendingOperations();
+    }
+    for (unsigned i = 0; i < cases.size(); ++i) {
+        const auto c = cases[i];
+        assert(bool(f.textures.TryGetImage(c.id, c.uid)) == (i != 0 && i != 6));
+        assert(*reinterpret_cast<unsigned char*>(c.address) == (i == 1 || i == 6 ? 0x5a : 0x33));
+    }
+    std::puts("Overwritten color retired, unchanged, live, unsubdivided and bound targets retained");
+}
+
 int main(int argc, char** argv) {
     const bool baseline=argc>1 && std::string_view(argv[1])=="baseline";
     const bool abort_view=argc>1 && std::string_view(argv[1])=="abort-view";
@@ -245,6 +297,13 @@ int main(int argc, char** argv) {
         if (backing!=MAP_FAILED) {test_base=(uintptr_t)backing;break;}
     }
     assert(backing!=MAP_FAILED);
+    if (argc>1 && std::string_view(argv[1])=="overwritten-target") {
+        setenv("BB_GPU_LIFETIME","1",1);
+        setenv("BB_TEXTURE_INVALID_RECLAIM","1",1);
+        @autoreleasepool { Fixture f; TestOverwrittenTargets(f); }
+        munmap(backing,0x800000);
+        return 0;
+    }
     if (released_on || released_off) {
         @autoreleasepool {
             Fixture f;

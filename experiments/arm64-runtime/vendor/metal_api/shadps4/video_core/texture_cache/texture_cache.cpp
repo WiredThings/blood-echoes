@@ -2,6 +2,8 @@
 #include "bb_raw_write_audit.h"
 #include "bb_layout_audit.h"
 #include "bbport_reclaim_mapping.h"
+#include "bbport_portable.h"
+#include <memory>
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
@@ -1691,8 +1693,43 @@ void TextureCache::RunGarbageCollector() {
     GarbageCollectSamplers();
 }
 
+// Only retire a color copy that RefreshImage would replace in full. A CPU
+// fault, a recycled address or a quiet scene alone cannot establish that.
+static bool ReplacedColor(Image& image, BbResourceLifetime::Tag tag, bool& checked) {
+    using namespace BbResourceLifetime;
+    const auto& info = image.info;
+    if (checked || !tag || tag.domain != Domain::Heap || !image.backing || !image.usage.render_target ||
+        image.flags != (ImageFlagBits::Registered | ImageFlagBits::CpuDirty | ImageFlagBits::GpuModified) ||
+        image.usage.vo_surface || image.usage.depth_target || info.props.is_depth || image.depth_id ||
+        image.scene_proxy || info.num_samples != 1 || info.resources.levels != 1 ||
+        info.resources.layers != 1 || info.guest_size <= 2 * TRACKER_BYTES_PER_PAGE ||
+        image.binding.is_bound || image.binding.is_target || image.binding.needs_rebind ||
+        image.binding.force_general || image.IsTracked() || !image.gpu_write_tick ||
+        !image.backend->IsFreeKnown(image.tick_accessed_last) ||
+        !image.backend->IsFreeKnown(image.gpu_write_tick) || !ReclaimReady())
+        return false;
+
+    const auto& mip = info.mips_layout[0];
+    if (mip.offset || !mip.size || mip.size > info.guest_size || mip.size > (8ULL << 20) ||
+        !image.mip_hashes[0] || image.hash == image.mip_hashes[0])
+        return false;
+    const auto range = Get().InspectRange(tag, image.guest_begin, info.guest_size);
+    if (!range.valid || !range.covered_by_tag || range.history_dropped || range.truncated ||
+        range.recorded_state != State::Released || range.tag_state != State::Reused ||
+        range.covering_owner || !range.overlaps[unsigned(Domain::Heap)])
+        return false;
+
+    // One bounded read per collection, no writeback. Only small images use
+    // image.hash for MaybeCpuDirty. Remember a checked upload to avoid polling
+    // unchanged large images. A missed later change only retains a copy.
+    checked = true;
+    image.hash = image.mip_hashes[0];
+    std::unique_ptr<u8[]> bytes{new (std::nothrow) u8[mip.size]};
+    return bytes && BbPortable::ReadSelf(bytes.get(), reinterpret_cast<const void*>(image.guest_begin),
+                                         mip.size) && XXH3_64bits(bytes.get(), mip.size) != image.mip_hashes[0];
+}
+
 void TextureCache::CollectInvalidGuestImages() {
-    // Candidate remains opt-in until the isolated native-travel comparison passes.
     static const bool enabled = [] {
         const auto* e = std::getenv("BB_TEXTURE_INVALID_RECLAIM");
         return e && e[0] == '1';
@@ -1708,10 +1745,17 @@ void TextureCache::CollectInvalidGuestImages() {
     backend.BeforeImageAccess();
     std::scoped_lock lock{mutex};
     std::vector<ImageId> candidates;
-    u64 bytes = 0;
+    const u64 cold = gc_tick_at_second[(gc_second - 20) % gc_tick_at_second.size()];
+    bool checked = false;
+    u64 bytes = 0, color = 0;
     for (const auto& [index, tag] : guest_image_owners) {
-        const ImageId id{index};const auto& image=slot_images[id];
-        if (image.lru_touched_tick >= cutoff || !image.CanReleaseInvalidBacking()) continue;
+        const ImageId id{index};
+        auto& image = slot_images[id];
+        if (image.lru_touched_tick >= cutoff) continue;
+        if (!image.CanReleaseInvalidBacking()) {
+            if (image.lru_touched_tick >= cold || !ReplacedColor(image, tag, checked)) continue;
+            color = image.backing->image.size_bytes;
+        }
         candidates.push_back(id);
         for (const auto& backing:image.backing_images)
             if (backing.image.native || backing.image.image) bytes+=backing.image.size_bytes;
@@ -1720,6 +1764,7 @@ void TextureCache::CollectInvalidGuestImages() {
     if (candidates.empty()) return;
     backend.EndRendering();
     for (const auto id:candidates) FreeImage(id);
+    if (color) std::printf("Texture replaced color: capacity=%llu bytes\n", (unsigned long long)color);
     invalid_collected_images+=candidates.size();invalid_collected_bytes+=bytes;
     std::printf("Texture invalid reclaim: images=%llu capacity=%llu bytes; CPU-invalid, idle, GPU-complete copies only; valid cache unchanged\n",
         (unsigned long long)invalid_collected_images,(unsigned long long)invalid_collected_bytes);
