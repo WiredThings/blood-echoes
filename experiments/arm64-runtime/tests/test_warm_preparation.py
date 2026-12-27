@@ -970,9 +970,11 @@ class Warm(unittest.TestCase):
   path,body=self.expired_products()
   diagnostic={}
   source=self.recovered_source(self.f.context)
-  saved=self.load(source_revalidate=lambda _:source,diagnostic=diagnostic)
+  with patch.object(journal,'checkpoint',wraps=journal.checkpoint)as compact:
+   saved=self.load(source_revalidate=lambda _:source,diagnostic=diagnostic)
   self.assertIsNotNone(saved,diagnostic)
   self.assertTrue(saved['_warm_product_history_recovered'])
+  self.assertEqual(compact.call_count,1)
   self.assertGreater(diagnostic['history_recovery_file_hashes'],0)
   self.assertEqual(json.loads(path.read_text())['body'],body)
   self.assertIsNotNone(self.resume(saved))
@@ -1057,6 +1059,100 @@ class Warm(unittest.TestCase):
     self.assertEqual(d['history_recovery_pages_checked'],1)
     self.assertEqual(path.read_bytes(),before)
     return path,before,progress
+
+ def recorded_events(self):
+  from test_f3_generation_history import Journal
+  backend=Journal()
+  for name in ('query','unchanged'):
+   p=patch.object(journal,name,side_effect=getattr(backend,name));p.start();self.addCleanup(p.stop)
+  self.f.context['required_manifest']={}
+  self.assertTrue(self.publish())
+  return quick._warm_path(self.f.gpu,quick.warm_binding(self.bound))
+
+ def test_managed_play_defers_verified_pso_inputs(self):
+  folder=self.cache/'CUSA03173-metal-authored';folder.mkdir()
+  path=self.recorded_events();before=path.read_bytes()
+  for i in range(quick.PSO_NATIVE_PAGE_SIZE):(folder/f'g_0x{i+1:x}.key').write_bytes(b'new key')
+  d={};local={}
+  def load(**kw):
+   local.clear();d.clear()
+   return self.load(allow_pso_delta=True,diagnostic=d,recovery_local=local,**kw)
+  self.assertIsNone(load(foreground=True));self.assertEqual(local,self.local)
+  self.assertEqual(d['last_check'],'pso-delta-deferred')
+  self.assertEqual(len(load()['_warm_pso_delta']),quick.PSO_NATIVE_PAGE_SIZE)
+  for i in range(quick.PSO_NATIVE_PAGE_SIZE+1,25):
+   (folder/f'g_0x{i:x}.key').write_bytes(b'new key')
+  self.assertEqual(len(load()['_warm_pso_delta']),24)
+  self.assertIsNone(load(foreground=True));self.assertEqual(local,self.local)
+  self.assertEqual(d['last_check'],'pso-delta-deferred')
+  self.assertTrue(d['pso_delta_handoff']);self.assertEqual(d['pso_delta_keys'],24)
+  self.assertNotIn('history_recovery_pending',d)
+  self.assertIsNone(load(foreground=True,tool_check=lambda *_:False))
+  self.assertFalse(local);self.assertNotIn('pso_delta_handoff',d)
+  unknown=folder/'unregistered.bin';unknown.write_bytes(b'unknown')
+  self.assertIsNone(load(foreground=True));self.assertFalse(local);unknown.unlink()
+  old=self.cache/'pso.bin';original=old.read_bytes();old.write_bytes(b'corrupt')
+  self.assertIsNone(load(foreground=True));self.assertFalse(local)
+  old.write_bytes(original)
+  def race(*_):
+   (self.f.game/'new.bin').write_bytes(b'late source change')
+   return True
+  self.assertIsNone(load(foreground=True,tool_check=race))
+  self.assertEqual(d['last_check'],'pso-delta-handoff-check')
+  self.assertFalse(local);self.assertNotIn('pso_delta_handoff',d)
+  self.assertEqual(path.read_bytes(),before)
+
+ def test_pending_delta_publishes_only_independently_verified_f3_context(self):
+  folder=self.cache/'CUSA03173-metal-authored';folder.mkdir()
+  path=self.recorded_events();before=path.read_bytes()
+  (folder/'g_0x1.key').write_bytes(b'new key')
+  from unittest.mock import Mock
+  restart=Mock(return_value=True);d={}
+  for foreground,valid in ((False,True),(True,False)):
+   self.load(allow_pso_delta=True,foreground=foreground,recovery_local={},tool_check=lambda *_:valid,publish_restart=restart)
+   restart.assert_not_called()
+  self.assertIsNone(self.load(allow_pso_delta=True,foreground=True,recovery_local={},diagnostic=d,publish_restart=restart))
+  restart.assert_called_once()
+  context,local=restart.call_args.args
+  self.assertEqual(local,self.local)
+  self.assertEqual(context['identity'],self.f.context['identity'])
+  self.assertTrue(d['restart_schedule_published'])
+  self.assertEqual(path.read_bytes(),before)
+
+ def test_managed_play_builds_captured_library_before_pso_handoff(self):
+  folder=self.cache/'CUSA03173-metal-authored';folder.mkdir()
+  path=self.recorded_events();before=path.read_bytes()
+  (folder/'g_0x1.key').write_bytes(b'new key')
+  requests,artifacts=quick._local_delta_roles(self.local);key='a'*64
+  shard=requests/key[:2];shard.mkdir()
+  for suffix in ('.json','.metal'):(shard/(key+suffix)).write_bytes(b'request')
+  def build(local,keys):
+   self.assertEqual(keys,(key,))
+   for suffix in ('.json','.metallib'):(artifacts/(key+suffix)).write_bytes(b'library')
+   files=[*shard.iterdir(),*artifacts.glob(key+'.*')]
+   return dict(status='passed',added_rows={str(f):['file',hashlib.sha256(f.read_bytes()).hexdigest(),f.stat().st_size,f.stat().st_mode,f.stat().st_uid,f.stat().st_gid] for f in files})
+  local={};d={}
+  self.assertIsNone(self.load(allow_pso_delta=True,foreground=True,prepare_library_delta=build,recovery_local=local,diagnostic=d))
+  self.assertEqual(d['last_check'],'pso-delta-deferred')
+  self.assertEqual(d['local_library_delta_requests'],1)
+  self.assertEqual(local,self.local);self.assertEqual(path.read_bytes(),before)
+  saved=self.load(allow_pso_delta=True,prepare_library_delta=build)
+  self.assertTrue(saved['_warm_pso_library_pending'])
+  self.assertEqual(saved['_warm_pso_delta'],(str(folder/'g_0x1.key'),))
+
+ def test_only_library_time_budget_can_defer_without_advancing_receipt(self):
+  path=self.recorded_events();before=path.read_bytes()
+  requests,_=quick._local_delta_roles(self.local);key='a'*64
+  shard=requests/key[:2];shard.mkdir()
+  for suffix in ('.json','.metal'):(shard/(key+suffix)).write_bytes(b'new request')
+  for status,kind in [('stopped','time-budget'),('stopped','pressure'),('failed','time-budget')]:
+   local={};d={}
+   def build(*_):return dict(status=status,stop_kind=kind)
+   self.assertIsNone(self.load(prepare_library_delta=build,diagnostic=d,foreground=True,recovery_local=local))
+   pending=status=='stopped' and kind=='time-budget'
+   self.assertEqual(d['last_check'],'local-library-delta-pending' if pending else 'new-local-library-requests')
+   self.assertEqual(local,self.local if pending else {})
+   self.assertEqual(path.read_bytes(),before)
 
  def test_managed_play_yields_inventory_without_publishing_or_mutating_pages(self):
   path,before,progress=self.indexed_pass()

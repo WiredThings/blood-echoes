@@ -211,13 +211,21 @@ PipelineCache::PipelineCache(Device& device_, const VideoCore::BackendLimits& li
 void PipelineCache::FinishMainPreparation(){
  if(main_preparation_finished)return;
  if(host_runtime&&host_runtime->HostPreparationCritical()){std::fputs("Metal preparation stopped: critical host pressure before main archive\n",stderr);std::_Exit(BB_ARM_EXIT_HOST_PROTECTION);}
+ const auto begin=std::chrono::steady_clock::now();
  const char*persist=std::getenv("BB_MTL_PERSIST_WARM_ARCHIVE");if(persist&&persist[0]=='1')pso_cache.Flush();
+ const auto flushed=std::chrono::steady_clock::now();
  const char*release=std::getenv("BB_MTL_RELEASE_WARM_ARCHIVE");if(!release||release[0]!='0')pso_cache.ReleaseWarmArchive();
+ using Ms=std::chrono::duration<double,std::milli>;
+ std::printf("Metal warm archive: flush_ms=%.3f release_ms=%.3f\n",
+             Ms(flushed-begin).count(),Ms(std::chrono::steady_clock::now()-flushed).count());
  main_preparation_finished=true;
 }
 void PipelineCache::WarmExtraPipelines(){
  FinishMainPreparation();
+ const auto begin=std::chrono::steady_clock::now();
  if(host_runtime){const auto result=host_runtime->WarmHostPipelines();if(result.state==HostPso::WarmState::Critical){std::fputs("Metal preparation stopped: critical host pressure\n",stderr);std::_Exit(BB_ARM_EXIT_HOST_PROTECTION);}}
+ std::printf("Metal warm helpers: host_ms=%.3f\n",
+             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count());
 }
 
 PipelineCache::~PipelineCache() {

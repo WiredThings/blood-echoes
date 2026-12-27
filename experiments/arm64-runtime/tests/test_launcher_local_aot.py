@@ -327,6 +327,45 @@ class Startup(unittest.TestCase):
 
 
 class PreparationBoundary(unittest.TestCase):
+    def test_incomplete_warm_work_never_publishes_or_retries_a_full_build(self):
+        from unittest.mock import Mock,patch
+        from launcher_local_aot import _prepared
+        import quick_restart_preparation as q
+        for reason,expected in [('recovery-deferred','history-recovery-pending'),
+                                ('pso-delta-deferred','pso-delta-pending'),
+                                ('local-library-delta-pending','local-library-delta-pending')]:
+            for idle in (False,True):
+                env=dict(BB_GPU_USER_DIR='/gpu',BB_GPU_PROCESS='/cpu',BB_FETCH_CAPTURE_ROOT='stale')
+                def lookup(**kw):
+                    kw['diagnostic']['last_check']=reason
+                    if not idle:kw['recovery_local'].update(BB_MTL_LOCAL_AOT_MODE='load')
+                fail=Mock(side_effect=AssertionError('unexpected full preparation'))
+                with self.subTest(reason=reason,idle=idle),patch.object(q,'binding',return_value={}),patch.object(
+                        q,'prepared_warm',side_effect=lookup),patch.object(q,'publish') as publish:
+                    out,report=_prepared('cpu',[],env,None,{},None,'auto',lambda **kw:({},dict(token='c')),
+                        fail,lambda:dict(locked=False,pressure=1,swap_mib=0),None,None,fail,idle=idle)
+                    self.assertEqual(report['game_pso']['status'],expected)
+                    if idle:self.assertEqual(report['status'],'partial' if reason=='recovery-deferred' else 'unavailable')
+                    else:
+                        self.assertEqual(out['BB_MTL_LOCAL_AOT_MODE'],'load')
+                        self.assertNotIn('BB_FETCH_CAPTURE_ROOT',out)
+                        self.assertFalse(report['local']['builder_invoked'])
+                    publish.assert_not_called()
+                    fail.assert_not_called()
+
+    def test_explicit_load_timeout_never_switches_to_record(self):
+        from unittest.mock import Mock,patch
+        from launcher_local_aot import _prepared
+        import quick_restart_preparation as q
+        env=dict(BB_GPU_USER_DIR='/gpu',BB_GPU_PROCESS='/cpu')
+        def lookup(**kw):
+            kw['diagnostic']['last_check']='local-library-delta-pending'
+        fail=Mock(side_effect=AssertionError('unexpected recording fallback'))
+        with patch.object(q,'binding',return_value={}),patch.object(q,'prepared_warm',side_effect=lookup):
+            with self.assertRaisesRegex(RuntimeError,'explicit local Metal preparation stopped'):
+                _prepared('cpu',[],env,None,{},None,'load',lambda **kw:({},dict(token='c')),
+                    fail,lambda:dict(locked=False,pressure=1,swap_mib=0),None,None,fail)
+
     def test_isolated_boundary_runs_CPU_preparation_but_never_executes_guest(self):
         import contextlib,io
         from unittest.mock import patch

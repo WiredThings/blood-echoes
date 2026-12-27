@@ -1372,6 +1372,7 @@ def _inventory(scope,context,check):
 MAX_LOCAL_ADDITIONS = 4096
 # Separate append ledgers cover PSO captures/outputs and library files/shards.
 # Worker page sizes never set the size of a completed selection.
+PSO_NATIVE_PAGE_SIZE = 16
 MAX_PSO_REPAIR_RECIPES = 16
 MAX_PSO_DELTA_BYTES = 8*1024*1024
 MAX_PSO_DERIVED_BYTES = 8*1024*1024
@@ -2083,7 +2084,7 @@ def publish_warm(*,anchor,context,gpu,local_environment,check=lambda:None,source
         remember_compatible(gpu,payload,payload_digest);return True
     except(ValueError,OSError,KeyError,TypeError):return False
 
-def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registered_local,diagnostic=None,source_revalidate=None,source_prepare=None,prepare_library_delta=None,allow_pso_delta=False,recovery_seconds=None,recovery_local=None,foreground=False):
+def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registered_local,diagnostic=None,source_revalidate=None,source_prepare=None,prepare_library_delta=None,allow_pso_delta=False,recovery_seconds=None,recovery_local=None,foreground=False,publish_restart=None):
     """Cross-session scheduling reuse; never restore quickload, mode or tokens."""
     try:
         def at(stage):
@@ -2097,7 +2098,8 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
             for predecessor in warm_predecessors(bound,stable):
                 prior=_warm_path(gpu,predecessor)
                 if os.path.lexists(prior):candidate=predecessor;path=prior;break
-        if not os.path.lexists(path):
+            else:path=None
+        if path is None:
             if source_prepare is None:return None
             at('current-source-confirmation');compatible=source_prepare()
             if compatible is None or compatible['source']['binding']!=stable:return None
@@ -2156,22 +2158,26 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
             if not recover_source():return None
         # A managed Play may leave inventory work to the idle owner. Never
         # synthesize a success receipt, publish F3, or advance the cursor here.
-        def handoff():
-            if not foreground or candidate!=stable or recovery_local is None:return False
+        managed = foreground and candidate==stable and recovery_local is not None
+        def handoff_local():
+            if not managed:return False
             if not tool_check(selected[0],check) or not unchanged(source['journal'],scope['roots']):return False
             check()
             recovery_local.update(selected[0])
+            return True
+        def handoff_history():
+            if not handoff_local():return False
             if diagnostic is not None:
                 diagnostic.update(history_recovery_pending=True,history_recovery_handoff=True,
                                   history_recovery_scan_paths=0,history_recovery_pages_checked=0)
             at('recovery-deferred')
             return True
-        if foreground and candidate==stable:
+        if managed:
             pending_pass=_RecoveryPass(gpu,saved,document['sha256'],recovery_seconds)
             if os.path.lexists(pending_pass.path):
                 # Treat a checkpoint as a request to defer work, never as proof
                 # of valid artifacts. Runtime rechecks each source/build/library.
-                if query(products['roots'],saved['products']['journal']) is None and handoff():
+                if query(products['roots'],saved['products']['journal']) is None and handoff_history():
                     return None
         at('product-history-and-bytes')
         product_checkpoint={};recoverable=set()if isinstance(saved['context'].get('required_manifest'),dict)else None
@@ -2197,7 +2203,7 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
                     product_diagnostic['recovery_reason']=reason
                     return None
                 if snapshot_history is None and not recover_source():return recovery_miss('source-unconfirmed')
-                if handoff():return None
+                if handoff_history():return None
                 at('recover-product-history')
                 # Start a new interval before checking any product bytes.
                 # Recovery proves the prior inventory plus exact new inputs;
@@ -2230,23 +2236,51 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
                 compact=compact_history(product_checkpoint['journal'])
                 if compact is None:return recovery_miss('final-checkpoint-unavailable')
                 saved['products']=_product_journal(saved['products'],compact,runtime_metadata=product_checkpoint.get('runtime_metadata'))
+                # This token is consumed. Only a later library postcheck may
+                # supply another product checkpoint for this launch.
+                product_checkpoint.clear()
                 saved['_warm_product_history_recovered']=True
                 recovered_history=True;accepted=True
                 if diagnostic is not None:diagnostic['product_history_recovered']=True
             if not accepted:return None
+            keys = pso.get('keys') if pso else None
+            # On managed Play, build only the captured libraries for a small
+            # batch. Leave PSO discovery and publication to the idle owner.
+            # A pending launch imports by key and never advances the journal.
+            can_defer = managed and not recoverable and not recovered_history and not saved.get('_warm_source_refreshed')
             plan = delta.get('plan') if delta is not None else None
-            if plan is not None and (recovered_history or not (pso and pso.get('keys'))):
+            defer_pso = bool(keys) and can_defer
+            library_only = plan is not None and (recovered_history or not keys)
+            if library_only or (defer_pso and plan is not None and len(keys)<=PSO_NATIVE_PAGE_SIZE):
                 if recoverable:
                     return None
                 at('new-local-library-requests')
                 result = _build_library_pages(prepare_library_delta,selected[0],plan['keys'],check)
                 if result.get('status') != 'passed':
                     if diagnostic is not None:diagnostic['local_library_delta_status'] = result.get('status')
+                    if result.get('status')=='stopped' and result.get('stop_kind')=='time-budget':
+                        if can_defer:handoff_local()
+                        at('local-library-delta-pending')
                     return None
+                at('local-library-delta-register')
                 updated = _register_library_delta(saved['products'], plan, result.get('added_rows'))
+                if diagnostic is not None:diagnostic['local_library_delta_requests'] = len(plan['keys'])
+            if defer_pso:
+                at('pso-delta-handoff-check')
+                if not handoff_local():return None
+                if diagnostic is not None:diagnostic.update(pso_delta_keys=len(keys),pso_delta_handoff=True)
+                # F3 needs only the independently checked static context and
+                # immutable library roots. Never publish the pending warm plan.
+                if publish_restart is not None and len(keys)<=PSO_NATIVE_PAGE_SIZE:
+                    published=publish_restart(saved['context'],selected[0])
+                    if diagnostic is not None:diagnostic['restart_schedule_published']=published
+                at('pso-delta-deferred')
+                return None
+            if library_only:
                 # Replay from the original cursor with exactly the verified new
                 # rows. This also sees concurrent writes and the builder's own
                 # output events. Never accept a new cursor over an unknown event.
+                at('local-library-delta-postcheck')
                 post = {}
                 if (not unchanged(source['journal'],scope['roots'])
                         or not _products_current(updated,saved['context'],check,post,snapshot_history,product_checkpoint,shared_inventory=inventory)
@@ -2258,25 +2292,26 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
                     ('requests','request_tree_scans','built','skipped','reused_products','library_containers','toolchain_registration') if k in result}
                 if diagnostic is not None:
                     diagnostic['local_library_delta_postcheck'] = post
-                    diagnostic['local_library_delta_requests'] = len(plan['keys'])
-        if plan is None or (pso and pso.get('keys')):
+        if plan is None or keys:
             at('registered-tool-environment')
             if not tool_check(selected[0],check):return None
-        if pso and pso.get('keys'):
+        if keys:
             if recoverable:return None
-            saved['_warm_pso_delta']=pso['keys']
+            saved['_warm_pso_delta']=keys
             saved['_warm_pso_captures']=pso['captures']
             if prepare_library_delta is not None:saved['_warm_pso_library_builder']=prepare_library_delta
             if plan is not None and not recovered_history:saved['_warm_pso_library_pending']=True
             at('new-pso-keys-pending')
-            if diagnostic is not None:diagnostic['pso_delta_keys']=len(pso['keys'])
+            if diagnostic is not None:diagnostic['pso_delta_keys']=len(keys)
             return _WarmSchedule(saved,None)
         if product_checkpoint:
             from startup_change_journal import checkpoint as compact_history
             compact=compact_history(product_checkpoint['journal'])
             if compact is not None:
                 saved['products']=_product_journal(saved['products'],compact,runtime_metadata=product_checkpoint.get('runtime_metadata'))
-            elif plan is not None:return None
+            elif plan is not None:
+                at('local-library-delta-checkpoint')
+                return None
         if recoverable:
             saved['_warm_native_recovery']=sorted(recoverable)
             if diagnostic is not None:diagnostic['native_outputs_need_repair']=len(recoverable)
@@ -2287,6 +2322,19 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
             diagnostic['failure_type']=type(error).__name__
             if isinstance(error,OSError):diagnostic['failure_errno']=error.errno
         return None
+
+def _configure_capture(gpu,cohort,context,component,backend,configure_capture,runtime_profile):
+    root=directory(Path(gpu)/'automatic-game-inputs'/('runtime-'+cohort))
+    report=configure_capture(root=root,**context,backend=Path(backend),runtime_source_root=component['source_root'],**({'code_owners':(0,os.getuid())}if runtime_profile is not None else{}))
+    capture=report['capture_environment']
+    if capture!={'BB_FETCH_CAPTURE_ROOT':str(root),'BB_FETCH_CAPTURE_GAME_ROOT':str(context['game_root'])}:return None
+    return capture
+
+def _reuse_report(status,capture,**fields):
+    return dict(status=status,capture_environment=capture,
+        anticipatory_scan_and_warmup_skipped=True,artifact_authority=False,runtime_full_key_checks_retained=True,
+        runtime_cache_import_allowed=False,actual_final_read_admission=False,full_final_pso_ready=False,
+        static_registry_rescanned=False,original_arguments_preserved=True,**fields)
 
 def resume_warm(*,schedule,gpu,component,backend,cohort,check,configure_capture,runtime_profile=None,recovered_native_rows=None):
     try:
@@ -2317,10 +2365,8 @@ def resume_warm(*,schedule,gpu,component,backend,cohort,check,configure_capture,
             if current!=previous:
                 schedule['context']['static_runtime_records']=current
                 schedule['_warm_runtime_records_refreshed']=True
-        root=directory(Path(gpu)/'automatic-game-inputs'/('runtime-'+cohort))
-        report=configure_capture(root=root,**context,backend=Path(backend),runtime_source_root=component['source_root'],**({'code_owners':(0,os.getuid())}if runtime_profile is not None else{}))
-        capture=report['capture_environment']
-        if capture!={'BB_FETCH_CAPTURE_ROOT':str(root),'BB_FETCH_CAPTURE_GAME_ROOT':str(context['game_root'])}:return None
+        capture=_configure_capture(gpu,cohort,context,component,backend,configure_capture,runtime_profile)
+        if capture is None:return None
         from startup_change_journal import query,unchanged,checkpoint as compact_source
         source=schedule['source'];products=schedule['products']
         if source_scope(schedule['binding'])!=source['scope']or not _optional_current(products['scope']):return None
@@ -2387,13 +2433,27 @@ def resume_warm(*,schedule,gpu,component,backend,cohort,check,configure_capture,
         refreshed_proof=_confirmed_static_context(schedule['context'],gpu,schedule['products'])
         if type(schedule['context'])is _Context:schedule['context']._static_context_proof=refreshed_proof
         else:schedule['context']=_Context(schedule['context'],refreshed_proof)
-        return dict(status='unchanged-preparation-schedule-reused',capture_environment=capture,
-            anticipatory_scan_and_warmup_skipped=True,artifact_authority=False,runtime_full_key_checks_retained=True,
-            runtime_cache_import_allowed=False,actual_final_read_admission=False,full_final_pso_ready=False,
-            static_registry_rescanned=False,original_arguments_preserved=True,
+        return _reuse_report('unchanged-preparation-schedule-reused',capture,
             static_runtime_records=runtime_records_report,
             source_revalidated=schedule.get('_warm_source_refreshed')is True,source_history_checkpointed=checkpointed)
     except(ValueError,OSError,KeyError,TypeError):return None
+
+def _same_supervisor(bound,probe,cwd_probe,runtime_profile):
+    value=bound['value']
+    return supervisor(value['stage'],probe,cwd_probe,expected_parity_sha=value['component_files']['SOURCE-PARITY.json'],
+                      runtime_profile=runtime_profile)==value['supervisor']
+
+def _f3_receipt(bound,environment,gpu,probe,cwd_probe,runtime_profile):
+    if environment.get('BB_ONLINE')!='0' or environment.get('BB_RESTART_SUPERVISED')!='1' or environment.get('BB_ARM_LAUNCHER_COMPAT')!='1':return None
+    nonces=[environment.get(k,'')for k in('BB_ARM_SESSION_NONCE','BB_ARM_RESTART_NONCE')]
+    if not all(HEX32.fullmatch(n)for n in nonces)or digest(nonces)!=bound['value']['nonce_identity']:return None
+    if bound['value']['gpu_root']!=str(directory(gpu)):return None
+    if not _same_supervisor(bound,probe,cwd_probe,runtime_profile):return None
+    path=_path(gpu,bound);info=path.lstat()
+    if info.st_nlink!=1 or stat.S_IMODE(info.st_mode)!=0o600:return None
+    saved=json.loads(checked_bytes(path,limit=16384)[0])
+    if not isinstance(saved,dict) or saved.get('schema')!=1 or saved.get('kind')!='same-supervisor-f3-preparation-schedule' or saved.get('binding')!=bound or saved.get('artifact_authority')is not False or saved.get('source_contents_revalidated')is not False:return None
+    return saved
 
 def prepared_local(*,bound,environment,gpu,probe=process,cwd_probe=process_cwd,runtime_profile=None):
     """Front-loaded F3 hint; changed/unobservable products use normal policy.
@@ -2403,15 +2463,8 @@ def prepared_local(*,bound,environment,gpu,probe=process,cwd_probe=process_cwd,r
     """
     if bound is None or environment.get('BB_QUICKLOAD_PENDING')!='1':return None
     try:
-        if environment.get('BB_ONLINE')!='0' or environment.get('BB_RESTART_SUPERVISED')!='1' or environment.get('BB_ARM_LAUNCHER_COMPAT')!='1':return None
-        nonces=[environment.get(k,'')for k in('BB_ARM_SESSION_NONCE','BB_ARM_RESTART_NONCE')]
-        if not all(HEX32.fullmatch(n)for n in nonces)or digest(nonces)!=bound['value']['nonce_identity']:return None
-        if bound['value']['gpu_root']!=str(directory(gpu)):return None
-        if supervisor(bound['value']['stage'],probe,cwd_probe,expected_parity_sha=bound['value']['component_files']['SOURCE-PARITY.json'],runtime_profile=runtime_profile)!=bound['value']['supervisor']:return None
-        path=_path(gpu,bound);info=path.lstat()
-        if info.st_nlink!=1 or stat.S_IMODE(info.st_mode)!=0o600:return None
-        saved=json.loads(checked_bytes(path,limit=16384)[0])
-        if saved.get('schema')!=1 or saved.get('kind')!='same-supervisor-f3-preparation-schedule' or saved.get('binding')!=bound or saved.get('artifact_authority')is not False or saved.get('source_contents_revalidated')is not False:return None
+        saved=_f3_receipt(bound,environment,gpu,probe,cwd_probe,runtime_profile)
+        if saved is None:return None
         local=saved.get('local_preparation')
         if not isinstance(local,dict):return None
         legacy=set(local)=={'environment','journal'}
@@ -2431,9 +2484,9 @@ def prepared_local(*,bound,environment,gpu,probe=process,cwd_probe=process_cwd,r
         return dict(current[0])
     except(ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):return None
 
-def publish(*,bound,context,gpu,check=lambda:None,probe=process,cwd_probe=process_cwd,runtime_profile=None,local_environment=None):
+def publish(*,bound,context,gpu,check=lambda:None,probe=process,cwd_probe=process_cwd,runtime_profile=None,local_environment=None,pso_pending=False):
     try:
-        if bound is None or supervisor(bound['value']['stage'],probe,cwd_probe,expected_parity_sha=bound['value']['component_files']['SOURCE-PARITY.json'],runtime_profile=runtime_profile)!=bound['value']['supervisor']:return False
+        if bound is None or not _same_supervisor(bound,probe,cwd_probe,runtime_profile):return False
         static_inputs=_context(context,gpu,check)
         path=_path(gpu,bound)
         # F3 consumes only the original static context. Ordinary warm's full
@@ -2443,6 +2496,7 @@ def publish(*,bound,context,gpu,check=lambda:None,probe=process,cwd_probe=proces
         static_context=_static_context_binding(context)
         payload=dict(schema=1,kind='same-supervisor-f3-preparation-schedule',binding=bound,context=static_context,
             artifact_authority=False,source_contents_revalidated=False)
+        if pso_pending:payload['pso_pending']=True
         if local_environment is not None:
             current=local_selection(local_environment,gpu,bound['value']['cohort'])
             if current is not None:
@@ -2454,7 +2508,7 @@ def publish(*,bound,context,gpu,check=lambda:None,probe=process,cwd_probe=proces
         if reference is not None:payload['static_history']=reference
         if len(json.dumps(payload,sort_keys=True,separators=(',',':')).encode())>16384:return False
         if getattr(static_inputs,'_static_context_proof',None)is not None:_static_fence(static_inputs,context,gpu,check)
-        if supervisor(bound['value']['stage'],probe,cwd_probe,expected_parity_sha=bound['value']['component_files']['SOURCE-PARITY.json'],runtime_profile=runtime_profile)!=bound['value']['supervisor']:return False
+        if not _same_supervisor(bound,probe,cwd_probe,runtime_profile):return False
         write_json(path,payload)
         return True
     except(ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):return False
@@ -2462,31 +2516,22 @@ def publish(*,bound,context,gpu,check=lambda:None,probe=process,cwd_probe=proces
 def resume(*,bound,environment,gpu,component,backend,cohort,check,configure_capture,probe=process,cwd_probe=process_cwd,runtime_profile=None):
     if bound is None or environment.get('BB_QUICKLOAD_PENDING')!='1' or component.get('automatic_capture_schema')!=1:return None
     try:
-        if environment.get('BB_RESTART_SUPERVISED')!='1' or environment.get('BB_ARM_LAUNCHER_COMPAT')!='1' or environment.get('BB_ONLINE')!='0':return None
-        nonces=[environment.get(k,'')for k in('BB_ARM_SESSION_NONCE','BB_ARM_RESTART_NONCE')]
-        if not all(HEX32.fullmatch(n)for n in nonces) or digest(nonces)!=bound['value']['nonce_identity']:return None
-        if bound['value']['cohort']!=cohort or bound['value']['gpu_root']!=str(directory(gpu)):return None
-        if supervisor(bound['value']['stage'],probe,cwd_probe,expected_parity_sha=bound['value']['component_files']['SOURCE-PARITY.json'],runtime_profile=runtime_profile)!=bound['value']['supervisor']:return None
-        raw,_=checked_bytes(_path(gpu,bound),limit=16384);saved=json.loads(raw)
-        if saved.get('schema')!=1 or saved.get('kind')!='same-supervisor-f3-preparation-schedule' or saved.get('binding')!=bound or saved.get('artifact_authority')is not False or saved.get('source_contents_revalidated')is not False:return None
+        if bound['value']['cohort']!=cohort:return None
+        saved=_f3_receipt(bound,environment,gpu,probe,cwd_probe,runtime_profile)
+        if saved is None:return None
         if 'source_kind' in saved['context'] and component.get('catalogue_scoped_source_schema')!=1:return None
         handoff=_static_history(saved,bound,gpu,check)
         proof=handoff._proof if handoff is not None else None
         context=_context(saved['context'],gpu,check,static_proof=proof,history_handoff=handoff)
-        root=directory(Path(gpu)/'automatic-game-inputs'/('runtime-'+cohort))
-        report=configure_capture(root=root,**context,backend=Path(backend),runtime_source_root=component['source_root'],**({'code_owners':(0,os.getuid())}if runtime_profile is not None else{}))
-        if supervisor(bound['value']['stage'],probe,cwd_probe,expected_parity_sha=bound['value']['component_files']['SOURCE-PARITY.json'],runtime_profile=runtime_profile)!=bound['value']['supervisor']:return None
-        capture=report['capture_environment']
-        if set(capture)!={'BB_FETCH_CAPTURE_ROOT','BB_FETCH_CAPTURE_GAME_ROOT'} or capture['BB_FETCH_CAPTURE_ROOT']!=str(root) or capture['BB_FETCH_CAPTURE_GAME_ROOT']!=str(context['game_root']):return None
+        capture=_configure_capture(gpu,cohort,context,component,backend,configure_capture,runtime_profile)
+        if capture is None:return None
+        if not _same_supervisor(bound,probe,cwd_probe,runtime_profile):return None
         if proof is None:
             reference=_static_history_reference(bound,saved['context'],gpu,context,check)
             if reference is not None:
                 refreshed={**saved,'static_history':reference}
                 if len(json.dumps(refreshed,sort_keys=True,separators=(',',':')).encode())<=16384:write_json(_path(gpu,bound),refreshed)
         if getattr(context,'_static_context_proof',None)is not None:_static_fence(context,saved['context'],gpu,check)
-        return dict(status='same-supervisor-f3-schedule-reused',capture_environment=capture,
-            anticipatory_scan_and_warmup_skipped=True,artifact_authority=False,runtime_full_key_checks_retained=True,
-            runtime_cache_import_allowed=False,actual_final_read_admission=False,full_final_pso_ready=False,
-            static_registry_rescanned=False,dynamic_capture_gap='changed-or-new-code-outside-verified-static-registry-is-not-captured',
-            original_arguments_preserved=True)
+        return _reuse_report('same-supervisor-f3-schedule-reused',capture,pso_pending=saved.get('pso_pending') is True,
+            dynamic_capture_gap='changed-or-new-code-outside-verified-static-registry-is-not-captured')
     except(ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):return None

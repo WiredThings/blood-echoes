@@ -71,6 +71,13 @@ U HeapPlainProtected(U allocator,U size,U completed_result){
 U HeapAlignedProtected(U allocator,U size,U alignment){
  BbPayload::Gate::Mutation mutation{BbPayload::Get()};return HeapAligned(allocator,size,alignment);
 }
+// On the verified profile a small power-of-two alignment passes the
+// alignment test, then repeats the plain allocator's size check and tail
+// calls it. Enter its protected wrapper once, before any allocator access.
+U HeapAlignedProfiled(U allocator,U size,U alignment){
+ if(UsesPlainTail(alignment))return HeapPlainProtected(allocator,size,0);
+ return HeapAlignedProtected(allocator,size,alignment);
+}
 void HeapFreedProtected(U allocator,U address){
  BbPayload::Gate::Mutation mutation{BbPayload::Get()};HeapFreed(allocator,address);
 }
@@ -120,7 +127,7 @@ std::unique_ptr<Mapping> Install(State& state,Mapping& image,const Boot& boot,bo
  auto mapping=std::make_unique<Mapping>(16384);
  std::array<std::shared_ptr<HleCallAdapter>,7> adapters{MakeHleCallAdapter(Copy),MakeHleCallAdapter(RangeAllocated),MakeHleCallAdapter(HeapReturned),MakeHleCallAdapter(RangeReleased),MakeHleCallAdapter(HeapFreed),MakeHleCallAdapter(HeapPlain),MakeHleCallAdapter(HeapAligned)};
  if(payload_gate_enabled){adapters[4]=MakeHleCallAdapter(HeapFreedProtected);
-  adapters[5]=MakeHleCallAdapter(HeapPlainProtected);adapters[6]=MakeHleCallAdapter(HeapAlignedProtected);}
+  adapters[5]=MakeHleCallAdapter(HeapPlainProtected);adapters[6]=MakeHleCallAdapter(leaf_dispatch?HeapAlignedProfiled:HeapAlignedProtected);}
  std::array<U,7> targets{};
  for(unsigned i=0;i<targets.size();++i){if(std::getenv("BB_STUTTER_AUDIT"))adapters[i]=std::make_shared<ResourceTimed>(adapters[i],i);if(authored&&(i==1||i==2||i==3))adapters[i]=std::make_shared<ClobberInline>(adapters[i]);targets[i]=veneer(state,state.registry.Register(framed(adapters[i]),"resource.hook."+std::to_string(i)));}
  auto plan=Prepare(std::span(static_cast<const B*>(image.ptr),size_t(boot.size)),image.at(),mapping->at(),mapping->size,sites,targets,false,fast_dispatch,leaf_dispatch,payload_gate_enabled);
@@ -137,6 +144,7 @@ std::unique_ptr<Mapping> Install(State& state,Mapping& image,const Boot& boot,bo
  printf("ARM RESOURCE 10/10 startup FEX detours; stub-bytes=%zu; no native x86 traps; reclaim waits for remote callback\n",plan.stubs.size());
  printf("ARM RESOURCE leaf-dispatch=%d; guarded original executes once; GPU result gets native lifetime observation\n",leaf_dispatch&&!payload_gate_enabled);
  printf("ARM RESOURCE dispatch-filter=%d; outside-arena frees stay guest; small alignment keeps original validation and hooked plain tail\n",fast_dispatch&&!payload_gate_enabled);
+ if(payload_gate_enabled&&leaf_dispatch)puts("ARM RESOURCE protected plain tail enabled");
  printf("ARM PAYLOAD gate=%d requested-fast=%d requested-leaf=%d effective-fast=%d effective-leaf=%d; full host wrapper spans original allocator through metadata publication\n",payload_gate_enabled,fast_dispatch,leaf_dispatch,fast_dispatch&&!payload_gate_enabled,leaf_dispatch&&!payload_gate_enabled);
  return mapping;
 }
@@ -174,10 +182,11 @@ U FixtureCheck(){
  for(unsigned i=0;i<calls.size();++i)printf("ARM RESOURCE fixture kind=%u calls=%llu\n",i,calls[i].load());
  U original_frees{};check(ReadWord(active->image+0x4428,original_frees),"fixture free counter unreadable");
  const bool fast=!payload_gate_enabled&&std::getenv("BB_ARM_RESOURCE_FAST")&&std::getenv("BB_ARM_RESOURCE_FAST")[0]=='1';
- const bool leaf=!payload_gate_enabled&&std::getenv("BB_ARM_RESOURCE_LEAF")&&std::getenv("BB_ARM_RESOURCE_LEAF")[0]=='1';
+ const bool requested_leaf=std::getenv("BB_ARM_RESOURCE_LEAF")&&std::getenv("BB_ARM_RESOURCE_LEAF")[0]=='1';
+ const bool leaf=!payload_gate_enabled&&requested_leaf;
  U cpu_frees{},odd_frees{},gpu_plain{},cpu_plain{},odd_plain{};
  if(!ReadWord(active->image+0x4728,cpu_frees)||!ReadWord(active->image+0x4768,odd_frees)||!ReadWord(active->image+0x4420,gpu_plain)||!ReadWord(active->image+0x4720,cpu_plain)||!ReadWord(active->image+0x4760,odd_plain))return 1;
- if(original_frees!=7||cpu_frees!=2||odd_frees!=1||gpu_plain!=2||cpu_plain!=2||odd_plain!=1||calls[4]!=(fast?6:10)||calls[5]!=(leaf?3:5)||calls[6]!=(fast?1:3))return 1;
+ if(original_frees!=7||cpu_frees!=2||odd_frees!=1||gpu_plain!=2||cpu_plain!=2||odd_plain!=1||calls[4]!=(fast?6:10)||calls[5]!=(leaf?3:5)||calls[6]!=((fast||requested_leaf)?1:3))return 1;
  return (calls[0]>=2&&calls[1]>=1&&calls[2]>=3&&calls[3]>=1&&calls[4]>=2&&calls[5]>=1&&calls[6]>=1&&s.domains[0].allocations>=1&&s.domains[0].releases>=1&&s.domains[1].allocations>=2&&s.domains[1].releases>=2&&s.domains[1].reuses>=1&&metadata_complete&&BbResourceLifetime::ReclaimReady())?0:1;
 }
 } // namespace ArmResourceRuntime

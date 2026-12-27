@@ -590,7 +590,15 @@ const PipelineBase* PipelineCacheCore::GetGraphicsPipeline(const DrawIndirectPar
         it.value() = CreateGraphicsPipeline(sel.graphics_key, sel.infos, sel.runtime_infos,
                                             sel.fetch_shader, sel.modules, *sdata, false);
 
+        const auto created = std::chrono::steady_clock::now();
         RegisterPipelineData(sel.graphics_key, pipeline_hash, *sdata);
+        const auto registered = std::chrono::steady_clock::now();
+        if (registered - timer.start >= std::chrono::nanoseconds(CompileTimer::SlowNs)) {
+            using Ms = std::chrono::duration<double, std::milli>;
+            LOG_WARNING(Render, "Graphics pipeline {:#x} create_ms={:.3f} register_ms={:.3f}",
+                        pipeline_hash, Ms(created - timer.start).count(),
+                        Ms(registered - created).count());
+        }
         ++num_new_pipelines;
 
         if (EmulatorSettings.IsShaderCollect()) {

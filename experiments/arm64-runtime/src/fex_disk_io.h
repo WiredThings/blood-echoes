@@ -164,39 +164,60 @@ class OwnedDirectory {
  void Clear(){for(auto& slot:slots)slot.file.reset();}
  void Observe(const FileStamp& current){if(!(current==directory_stamp)){Clear();directory_stamp=current;++invalidations;}}
  struct Opened {Lease file;FileStamp stamp;};
- Opened Acquire(const std::string& name,size_t limit){
-  Name(name);const bool cached=retain&&name.size()<NameBytes;
-  Lease file;FileStamp before;
+ // Native code and its catalog belong to one logical read. Take one pinned
+ // directory observation for the group, with a separate stamp per physical file.
+ struct Request {const std::string& name;size_t limit;};
+ template<size_t N>
+ std::array<Opened,N> AcquireGroup(const std::array<Request,N>& requests){
+  std::array<Opened,N> result{};
+  std::array<bool,N> publish{};
+  FileStamp before;
+  bool cached=retain;
+  for(const auto& r:requests){Name(r.name);cached=cached&&r.name.size()<NameBytes;}
   if(cached){
    std::scoped_lock lock{mutex};before=DirectoryStamp();Observe(before);
-   for(auto& slot:slots)if(slot.file&&name==slot.name.data()){
-    file=slot.file;slot.used=++clock;++reuses;break;
+   for(size_t i=0;i<N;++i){
+    for(auto& slot:slots)if(slot.file&&requests[i].name==slot.name.data()){
+     result[i].file=slot.file;slot.used=++clock;++reuses;break;
+    }
    }
   }
-  // Never share a stamp or a trust decision. A cached file may have
-  // changed in place, even when its directory did not change.
-  if(file)return {file,StampFile(file->fd,limit)};
-  auto opened=std::make_shared<Descriptor>();
-  constexpr int flags=O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK;
-  opened->fd=openat(fd,name.c_str(),flags);
-  if(opened->fd<0&&errno==EMFILE&&cached){
-   std::scoped_lock lock{mutex};Clear();opened->fd=openat(fd,name.c_str(),flags);
+  bool changed=false;
+  for(size_t i=0;i<N;++i){
+   const auto& [name,limit]=requests[i];
+   auto& file=result[i].file;
+   if(!file){
+    auto opened=std::make_shared<Descriptor>();
+    constexpr int flags=O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK;
+    opened->fd=openat(fd,name.c_str(),flags);
+    if(opened->fd<0&&errno==EMFILE&&cached){
+     std::scoped_lock lock{mutex};Clear();opened->fd=openat(fd,name.c_str(),flags);
+    }
+    Require(opened->fd>=0,"FEX file openat");++opens;
+    file=std::move(opened);publish[i]=changed=true;
+   }
+   result[i].stamp=StampFile(file->fd,limit);
   }
-  Require(opened->fd>=0,"FEX file openat");++opens;
-  const auto observed=StampFile(opened->fd,limit);
-  if(cached){
+  // An in-place mutation still has to pass the descriptor's post-read
+  // fence. A rename while opening either part prevents both publications.
+  if(cached&&changed){
    std::scoped_lock lock{mutex};const auto after=DirectoryStamp();Observe(after);
-   if(after==before){
+   if(after==before)for(size_t i=0;i<N;++i)if(publish[i]){
+    const auto& name=requests[i].name;
     Slot* selected=nullptr;
     for(auto& slot:slots)if(slot.file&&name==slot.name.data()){selected=&slot;break;}
     if(!selected)for(auto& slot:slots)if(!slot.file){selected=&slot;break;}
     if(!selected)selected=&*std::min_element(slots.begin(),slots.end(),[](const auto& a,const auto& b){return a.used<b.used;});
     if(selected->file)++evictions;
-    selected->file=opened;selected->name.fill(0);
+    selected->file=result[i].file;selected->name.fill(0);
     memcpy(selected->name.data(),name.data(),name.size());selected->used=++clock;
    }
   }
-  return {std::move(opened),observed};
+  return result;
+ }
+ Opened Acquire(const std::string& name,size_t limit){
+  auto single=AcquireGroup<1>({Request{name,limit}});
+  return std::move(single[0]);
  }
 public:
  // Includes the fixed userspace slots and a conservative descriptor allowance.
@@ -209,13 +230,14 @@ public:
  }
  // A disposable hint. Publish only under the already validated directory
  // descriptor, never follow the target, never open an existing file for write.
- bool PublishHint(std::span<const std::byte> data)const{
+ static const char* HintName(bool startup){return startup?"startup-learned-v1.bin":"entry-learned-v1.bin";}
+ bool PublishHint(std::span<const std::byte> data,bool startup=false)const{
   const auto tmp=".entry-learn-"+std::to_string(getpid())+"-"+std::to_string(arc4random());
   int out=openat(fd,tmp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
   if(out<0)return false;
   bool ok=write(out,data.data(),data.size())==ssize_t(data.size());
   ok=close(out)==0&&ok;
-  if(ok&&renameat(fd,tmp.c_str(),fd,"entry-learned-v1.bin")==0)return true;
+  if(ok&&renameat(fd,tmp.c_str(),fd,HintName(startup))==0)return true;
   unlinkat(fd,tmp.c_str(),0);return false;
  }
  ~OwnedDirectory(){Clear();if(fd>=0)close(fd);}
@@ -287,6 +309,25 @@ public:
   Require(bytes&&bytes<=maximum,"FEX logical file size");
   if(packed&&containers)if(const auto part=containers->Resolve(shard,catalog,bytes))return File(Acquire(part->name,ContainerIndex::MaxSegmentBytes),*part);
   return File(Acquire(legacy,maximum),maximum,2*shard+size_t(catalog));
+ }
+ struct PagedFiles {File native,catalog;};
+ PagedFiles OpenPaged(size_t shard,const std::string& code,size_t bytes,
+                      const std::string& units,size_t unit_bytes,bool packed){
+  constexpr size_t maximum=BbCpuCache::PrefixBytes+(16u<<20),catalog_max=16u<<20;
+  Require(bytes&&bytes<=maximum&&unit_bytes&&unit_bytes<=catalog_max,"FEX paged size");
+  if(packed&&containers){
+   const auto native=containers->Resolve(shard,false,bytes);
+   const auto catalog=containers->Resolve(shard,true,unit_bytes);
+   if(native&&catalog&&native->slot==catalog->slot){
+    // One pinned file and one opening stamp for the pair. Each logical
+    // range keeps its own bounds, post-read stamp check and content proof.
+    auto opened=Acquire(native->name,ContainerIndex::MaxSegmentBytes);
+    return {File(opened,*native),File(std::move(opened),*catalog)};
+   }
+   return {OpenPart(shard,false,code,bytes,maximum),OpenPart(shard,true,units,unit_bytes,catalog_max)};
+  }
+  auto pair=AcquireGroup<2>({Request{code,maximum},Request{units,catalog_max}});
+  return {File(std::move(pair[0]),maximum,2*shard),File(std::move(pair[1]),catalog_max,2*shard+1)};
  }
 };
 static_assert(sizeof(OwnedDirectory)<=OwnedDirectory::RetentionBudget);

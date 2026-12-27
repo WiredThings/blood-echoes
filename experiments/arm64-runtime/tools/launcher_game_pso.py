@@ -72,13 +72,14 @@ def verified_mixed_schedule(report):
 
 def _run_required_queue(*,project,runtime_profile,component,manifest,cohort,gpu,artifact,environment,options,check,runner,selected=False,repair=False,record=False,repair_local=None):
  from launcher_runtime_profile import kw,work,preparation_memory_policy
+ from quick_restart_preparation import PSO_NATIVE_PAGE_SIZE
  job=work(project,runtime_profile)/('game-pso-worker-'+str(time.time_ns()));job.mkdir(mode=0o700)
  if runner is None:
   from prepare_game_psos import prepare as runner
  config=dict(project=project,worker=component['worker'],worker_sha256=component['worker_sha256'],library_sha256=component['library_sha256'],
   manifest=manifest,layout=component['layout'],layout_sha256=component['layout_sha256'],source_root=component['source_root'],
   cohort=cohort,gpu_root=gpu,run_root=job,artifact_cache_dir=artifact,phase='all',allow_compile=True,
-  page_size=16,max_recipes=None,seconds=7200 if preparation_memory_policy(runtime_profile)is None else 600,progress_root=gpu/'game-pso-progress',environment={k:v for k,v in environment.items()if k=='BB_GS_DEBUG' or k in ('MTL_SHADER_VALIDATION','MTL_SHADER_VALIDATION_ENABLE_PIPELINES','MTL_SHADER_VALIDATION_DISABLE_PIPELINES','MTL_DEBUG_LAYER')or k.startswith(('BB_MTL_','BB_LAYER_','BB_PC_','BB_GUEST_'))},options_identity=digest(options))
+  page_size=PSO_NATIVE_PAGE_SIZE,max_recipes=None,seconds=7200 if preparation_memory_policy(runtime_profile)is None else 600,progress_root=gpu/'game-pso-progress',environment={k:v for k,v in environment.items()if k=='BB_GS_DEBUG' or k in ('MTL_SHADER_VALIDATION','MTL_SHADER_VALIDATION_ENABLE_PIPELINES','MTL_SHADER_VALIDATION_DISABLE_PIPELINES','MTL_DEBUG_LAYER')or k.startswith(('BB_MTL_','BB_LAYER_','BB_PC_','BB_GUEST_'))},options_identity=digest(options))
  if component.get('native_compilation_domains')is not None:config['native_compilation_domains']=component['native_compilation_domains']
  if selected or repair:
   # Do not replace the active membership of the normal full queue. A key-only
@@ -130,11 +131,7 @@ def _selected_pages(gpu,layout,keys,manifest,check):
  return rows,sha.hexdigest()
 
 
-def _extend_required_manifest(reference,selected,output,*,work,check,allow_unprepared=False,
-                              derived=None,dispatch=None,selected_sha=None):
- """Copy exact old coverage and check the selected input set before dispatch."""
- from game_pso_candidates import MAX_OUTPUT,MAX_RECORDS
- from game_pso_queue import MAX_LINE
+def _required_manifest_path(reference,work):
  from quick_restart_preparation import HEX64,directory
  old=Path(reference['path'])
  if (set(reference)!={'schema','path','sha256','required'} or type(reference['schema']) is not int
@@ -145,6 +142,15 @@ def _extend_required_manifest(reference,selected,output,*,work,check,allow_unpre
      or old!=old.resolve(strict=True)):
   raise ValueError('original required manifest role')
  directory(old.parent)
+ return old
+
+
+def _extend_required_manifest(reference,selected,output,*,work,check,allow_unprepared=False,
+                              derived=None,dispatch=None,selected_sha=None):
+ """Copy exact old coverage and check the selected input set before dispatch."""
+ from game_pso_candidates import MAX_OUTPUT,MAX_RECORDS
+ from game_pso_queue import MAX_LINE
+ old=_required_manifest_path(reference,work)
  from quick_restart_preparation import MAX_PSO_DELTA_BYTES,MAX_PSO_DERIVED_BYTES,MAX_PSO_DERIVED_RECIPES
  raw,_=checked_bytes(selected,limit=MAX_PSO_DELTA_BYTES,expected=selected_sha)
  selected_rows=[json.loads(line) for line in raw.splitlines()]
@@ -367,6 +373,7 @@ def _completed_native_keys(report,work,check):
    if (stream.read(1) or stat_stamp(path.lstat())!=before
        or stat_stamp(os.fstat(stream.fileno()))!=before):return {}
   return current
+ except InterruptedError:raise
  except(OSError,ValueError,KeyError,TypeError,AttributeError):return {}
 
 
@@ -486,6 +493,8 @@ def _prepare_pso_libraries(products,context,source,local,build_selected,check):
   if plan is None:return products,None
   if build_selected is None:return None
   result=quick._build_library_pages(build_selected,local,plan['keys'],check)
+  if result.get('status')=='stopped' and result.get('stop_kind')=='time-budget':
+   raise _DeltaBudget('native-time')
   if result.get('status')=='passed':
    if previous is not None:
     result=dict(result,built=result.get('built',0)+previous[1],targeted_rechecks=1)
@@ -527,11 +536,30 @@ def _record_complete(report,sha,n):
      and report.get('recorded')==n and report.get('unique_units')==n)
 
 
+def _run_warm_queue(**config):
+ """A stopped or timed-out worker must never trigger a larger retry."""
+ result=_run_required_queue(**config)
+ if result.get('status')in('stopped','failed-protection'):
+  phase='selected PSO preparation' if config.get('selected') else 'game PSO repair'
+  raise RuntimeError(phase+' stopped: '+str(result.get('error','unspecified stop')))
+ if result.get('budget_deferred'):raise _DeltaBudget('native-time')
+ return result
+
+
+def _coverage_counts(report):
+ body=report['completion_coverage']['body']
+ return {k:body[k]for k in('required','scheduled_reused','native_hits','native_built')}
+
+
+def _verified_required(report,count,sha):
+ from game_pso_queue import verified_completion_schedule
+ return verified_completion_schedule(report) and report['unique_units']==count and report['manifest_sha256']==sha
+
+
 def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,environment,options,check,runner,backend,configure_capture):
  """Prepare only the journal-selected keys and publish after original replay."""
  import shutil
  import quick_restart_preparation as quick
- from game_pso_queue import verified_completion_schedule
  from incremental_file_hashes import stat_stamp
  from launcher_runtime_profile import work
  from startup_change_journal import checkpoint,unchanged
@@ -560,7 +588,8 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
         cohort=cohort,environment=environment,runtime_profile=runtime_profile,check=check)
    if static['status']!='prepared':return None
    if static['recipes']:dispatch=job/'selected-with-variants.jsonl'
-  allow_new=selected_static is not None or bool(captures-set(keys))
+  stage_count=len(captures.difference(keys))
+  allow_new=selected_static is not None or stage_count>0
   del selected_static
   phase='manifest-merge'
   merged,selected,selected_sha=_extend_required_manifest(context['required_manifest'],manifest,job/'candidates.jsonl',
@@ -568,6 +597,7 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
       derived=static['manifest']if dispatch is not None else None,dispatch=dispatch)
   manifest=dispatch or manifest
   additions=dict(quick._pso_addition_rows(products))
+  previous=len(additions)
   captured={}
   for row in selected:
    refs=[row['key']['reference']]
@@ -582,19 +612,15 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
     path=Path(name);s=path.lstat()
     if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_nlink!=1 or s.st_mode&0o022:return None
     additions[str(path)]=['file',ref['sha256'],ref['bytes'],s.st_mode,s.st_uid,s.st_gid]
-  if set(captured)!=captures or len(additions)!=len(captures)+len(quick._pso_addition_rows(products)):return None
+  if set(captured)!=captures or len(additions)!=len(captures)+previous:return None
   updated=dict(products,pso_additions=additions)
   quick._pso_addition_rows(updated)
   artifact=quick.directory(gpu/'cache/CUSA03173/metal')
   def run(*,record_manifest=None):
    record=record_manifest is not None
-   result=_run_required_queue(project=project,runtime_profile=runtime_profile,component=component,manifest=record_manifest if record else manifest,
+   return _run_warm_queue(project=project,runtime_profile=runtime_profile,component=component,manifest=record_manifest if record else manifest,
        cohort=cohort,gpu=gpu,artifact=artifact,environment=environment,options=options,check=check,
        runner=runner,selected=True,record=record,repair_local=schedule['local'])
-   if result.get('status')in('stopped','failed-protection'):
-    raise RuntimeError('selected PSO preparation stopped: '+str(result.get('error','unspecified stop')))
-   if result.get('budget_deferred'):raise _DeltaBudget('native-time')
-   return result
   phase='selected-libraries'
   library=schedule.get('_warm_library_delta')
   if schedule.get('_warm_pso_library_pending'):
@@ -636,7 +662,7 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
        or not record_and_build(late,'late')):return None
    phase='native-recheck'
    report=run()
-  if (not verified_completion_schedule(report) or report['unique_units']!=len(selected) or report['manifest_sha256']!=selected_sha
+  if (not _verified_required(report,len(selected),selected_sha)
       or not quick.registered_local(schedule['local'],check)):
    return None
   pointers={}
@@ -667,7 +693,6 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
       configure_capture=configure_capture,runtime_profile=runtime_profile)
   if resumed is None:return None
   schedule.update(context=ready['context'],products=ready['products'])
-  counts=report['completion_coverage']['body']
   delta=dict(keys=len(keys),previous_required=context['required_manifest']['required'],combined_required=merged['required'])
   if 'prepare_pages' in report:
    delta['recorded_recipes']=request_counts
@@ -675,19 +700,20 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
    delta.update(candidate_pages=(len(keys)+MAX_SELECTED_KEYS-1)//MAX_SELECTED_KEYS,
       native_pages=report['prepare_pages'],max_page_items=report['max_page_items'],
       selected_recipes=len(selected),resumed=report.get('resumed_collection',False))
-  if captures-set(keys):delta['stage_files']=len(captures)-len(keys)
+  if stage_count:delta['stage_files']=stage_count
   if library is not None:delta['libraries']={k:library[k] for k in ('requests','request_tree_scans','built','skipped','reused_products','targeted_rechecks') if k in library}
   if static is not None:delta['static_variants']=dict(candidates=static['candidates'],selected_recipes=len(selected)-len(keys),
       seconds=static['elapsed_seconds'],**static['counts'])
   accepted=True
   return dict(resumed,status='required-keys-prepared',preparation=report,
-      completion_coverage_counts={k:counts[k]for k in ('required','scheduled_reused','native_hits','native_built')},
+      completion_coverage_counts=_coverage_counts(report),
       pso_delta=delta)
  except _DeltaBudget as error:
   phase='budget-'+str(error)
   # Timeouts can make progress on retry. Fixed byte limits need a new base.
   if str(error)=='native-time':return dict(status='pso-delta-pending',reason=phase)
   return None
+ except InterruptedError:raise
  except(OSError,ValueError,KeyError,TypeError):return None
  finally:
   if not accepted:
@@ -699,7 +725,6 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
 def _repair_subset(manifest,failed,context,scope,artifact,run,check):
  """No whole-queue dispatch when every failed native key has a recipe."""
  from tempfile import TemporaryDirectory
- from game_pso_queue import verified_completion_schedule
  try:
   with TemporaryDirectory(prefix='game-pso-repair-',dir=manifest.parent.parent) as scratch:
    selected=Path(scratch)/'repair.jsonl'
@@ -707,8 +732,7 @@ def _repair_subset(manifest,failed,context,scope,artifact,run,check):
    if subset is None:return None
    units,sha,pointers=subset
    report=run(selected,repair=True)
-   if (not verified_completion_schedule(report) or report['unique_units']!=len(units)
-       or report['manifest_sha256']!=sha):return None
+   if not _verified_required(report,len(units),sha):return None
    observed={}
    outputs,pins=_selected_native_outputs(artifact,units,report,scope,check,recipe_pointers=observed)
    if not pointers<=observed.keys():return None
@@ -729,17 +753,14 @@ def _repair_required_queue(*,schedule,project,runtime_profile,component,gpu,coho
  import quick_restart_preparation as quick
  from startup_change_journal import unchanged
  from warm_product_inventory import rows
- from game_pso_queue import fingerprint,verified_completion_schedule
+ from game_pso_queue import fingerprint
  from incremental_file_hashes import stat_stamp
  try:
   failed=schedule.get('_warm_native_recovery')
   if not isinstance(failed,list)or not 0<len(failed)<=64 or any(not isinstance(p,str)for p in failed):return None
   context=schedule['context'];reference=context['required_manifest']
-  if set(reference)!={'schema','path','sha256','required'}or type(reference['schema'])is not int or reference['schema']!=1 or type(reference['required'])is not int or reference['required']<=0:return None
-  if not isinstance(reference['sha256'],str)or not quick.HEX64.fullmatch(reference['sha256']):return None
-  manifest=Path(reference['path']);root=work(project,runtime_profile)
-  if manifest.parent.parent!=root or not re.fullmatch('game-pso-launch-[0-9]+',manifest.parent.name)or manifest.name not in('candidates.jsonl','candidates-owned.jsonl','candidates-static-variants.jsonl'):return None
-  quick.directory(manifest.parent)
+  root=work(project,runtime_profile)
+  manifest=_required_manifest_path(reference,root)
   manifest_pin=stat_stamp(manifest.lstat())
   if (fingerprint(manifest,lambda:check(force=True))!=reference['sha256']
       or stat_stamp(manifest.lstat())!=manifest_pin):return None
@@ -767,18 +788,14 @@ def _repair_required_queue(*,schedule,project,runtime_profile,component,gpu,coho
   def run(queue,*,repair=False):
    nonlocal subset_started
    if repair:subset_started=True
-   def invoke(**mode):
-    return _run_required_queue(project=project,runtime_profile=runtime_profile,component=component,
-        manifest=queue,cohort=cohort,gpu=gpu,artifact=artifact,environment=environment,options=options,
-        check=check,runner=runner,**mode)
-   result=invoke(repair=True,repair_local=schedule['local'])if repair else invoke()
-   if (repair and result.get('status')=='partial' and result.get('repair_local_environment_reused')is True
-       and not result.get('budget_deferred')):
+   config=dict(project=project,runtime_profile=runtime_profile,component=component,
+       manifest=queue,cohort=cohort,gpu=gpu,artifact=artifact,environment=environment,options=options,
+       check=check,runner=runner,repair=repair)
+   result=_run_warm_queue(**config,repair_local=schedule['local'] if repair else None)
+   if repair and result.get('status')=='partial' and result.get('repair_local_environment_reused')is True:
     # A missing local library or lost interval proof may still be recoverable
     # by the ordinary builder. Retry the same bounded recipe selection.
-    result=invoke(repair=True)
-   if result.get('status')in('stopped','failed-protection'):
-    raise RuntimeError('game PSO repair stopped: '+str(result.get('error','unspecified stop')))
+    result=_run_warm_queue(**config)
    return result
   indexed_repair=_repair_subset(manifest,failed,context,products['scope'],artifact,run,check)
   subset=indexed_repair is not None
@@ -789,7 +806,7 @@ def _repair_required_queue(*,schedule,project,runtime_profile,component,gpu,coho
        or not unchanged(source['journal'],source['scope']['roots'])):return None
    if subset_started and not quick._products_current(products,context,check,recoverable=set()):return None
    report=run(manifest)
-   if not verified_completion_schedule(report)or report['unique_units']!=reference['required']or report['manifest_sha256']!=reference['sha256']:return None
+   if not _verified_required(report,reference['required'],reference['sha256']):return None
   if (stat_stamp(manifest.lstat())!=manifest_pin or not unchanged(source['journal'],source['scope']['roots'])
       or not quick.registered_local(schedule['local'],check)):return None
   # The pre-repair journal can already include the failed event. Explicitly
@@ -818,14 +835,16 @@ def _repair_required_queue(*,schedule,project,runtime_profile,component,gpu,coho
     ready.update(context=context,_warm_pso_repaired=True)
   reused=quick.resume_warm(schedule=ready,gpu=gpu,component=component,backend=backend,cohort=cohort,check=check,configure_capture=configure_capture,runtime_profile=runtime_profile,recovered_native_rows=failed_rows)
   if reused is None:return None
-  counts=report['completion_coverage']['body']
   return dict(status='required-artifacts-repaired',preparation=report,capture_environment=reused['capture_environment'],
-      completion_coverage_counts={k:counts[k]for k in('required','scheduled_reused','native_hits','native_built')},
+      completion_coverage_counts=_coverage_counts(report),
       native_recovery=dict(outputs=len(failed),original_required_queue_reused=True,source_catalogue_modules_rescanned=False,
           full_required_queue_invoked=not subset,affected_recipes=report['unique_units'] if subset else None,
           covered_recipes=reference['required'],
           replacement_outputs_registered=registered if reused['source_history_checkpointed'] else 0),
       _restart_context=ready['context'],runtime_cache_import_allowed=False,original_arguments_preserved=True)
+ except _DeltaBudget as error:
+  if str(error)=='native-time':return dict(status='pso-delta-pending',reason='repair-native-time')
+  return None
  except InterruptedError:raise
  except(OSError,ValueError,KeyError,TypeError):return None
 
@@ -857,30 +876,27 @@ def prepare(*,project,execution_root,arguments,environment,cohort,options,observ
  from launcher_runtime_profile import preparation_memory_policy
  health=StartupHealth(observe,preparation_memory_policy(runtime_profile));check=health.check
  check(force=True)
- if restart_binding is not None:
+ if restart_binding is not None or warm_schedule is not None:
   if capture_configure is None:
    from prepare_fetch_capture_receipt import configure_capture as capture_configure
-  from quick_restart_preparation import resume
-  reused=resume(bound=restart_binding,environment=environment,gpu=gpu,component=component,
-      backend=selected['library'],cohort=cohort,check=check,configure_capture=capture_configure,**kw(runtime_profile))
-  if reused is not None:
-   check(force=True);return reused
- if warm_schedule is not None:
-  if capture_configure is None:
-   from prepare_fetch_capture_receipt import configure_capture as capture_configure
-  if warm_schedule.get('_warm_pso_delta'):
-   added=_prepare_new_keys(schedule=warm_schedule,project=project,runtime_profile=runtime_profile,component=component,
-       gpu=gpu,cohort=cohort,environment=environment,options=options,check=check,runner=runner,
-       backend=selected['library'],configure_capture=capture_configure)
-   if added is not None:
-    check(force=True);return added
-  if warm_schedule.get('_warm_native_recovery'):
-   repaired=_repair_required_queue(schedule=warm_schedule,project=project,runtime_profile=runtime_profile,component=component,gpu=gpu,cohort=cohort,environment=environment,options=options,check=check,runner=runner,backend=selected['library'],configure_capture=capture_configure)
-   if repaired is not None:
-    check(force=True);return repaired
-  from quick_restart_preparation import resume_warm
-  reused=resume_warm(schedule=warm_schedule,gpu=gpu,component=component,
-      backend=selected['library'],cohort=cohort,check=check,configure_capture=capture_configure,**kw(runtime_profile))
+  common=dict(gpu=gpu,component=component,backend=selected['library'],cohort=cohort,
+      check=check,configure_capture=capture_configure)
+  reused=None
+  if restart_binding is not None:
+   from quick_restart_preparation import resume
+   reused=resume(bound=restart_binding,environment=environment,**common,**kw(runtime_profile))
+  if reused is None and warm_schedule is not None:
+   # The planner rejects simultaneous additions and repairs. Neither selection
+   # can be resumed as an ordinary hit before its native evidence is complete.
+   delta=bool(warm_schedule.get('_warm_pso_delta'))
+   repair=bool(warm_schedule.get('_warm_native_recovery'))
+   if delta!=repair:
+    dispatch=_prepare_new_keys if delta else _repair_required_queue
+    reused=dispatch(schedule=warm_schedule,project=project,runtime_profile=runtime_profile,
+        environment=environment,options=options,runner=runner,**common)
+   elif not delta:
+    from quick_restart_preparation import resume_warm
+    reused=resume_warm(schedule=warm_schedule,**common,**kw(runtime_profile))
   if reused is not None:
    check(force=True);return reused
  if resume_only:return None
@@ -993,6 +1009,7 @@ def prepare(*,project,execution_root,arguments,environment,cohort,options,observ
       'BB_FETCH_CAPTURE_ROOT':str(capture_root),'BB_FETCH_CAPTURE_GAME_ROOT':str(prepared_inputs['game_root'])}:
    from quick_restart_preparation import pending
    try:result['_restart_context']=pending(prepared_inputs)
+   except InterruptedError:raise
    except(ValueError,OSError,KeyError,TypeError):pass
   return result
  # This exact directory is ShaderCompiler::DefaultCacheDir / PsoCache cache_dir,
@@ -1011,8 +1028,7 @@ def prepare(*,project,execution_root,arguments,environment,cohort,options,observ
  from game_pso_queue import verified_completion_schedule
  current_coverage=verified_completion_schedule(report)
  if current_coverage:
-  body=report['completion_coverage']['body']
-  result['completion_coverage_counts']={k:body[k]for k in('required','scheduled_reused','native_hits','native_built')}
+  result['completion_coverage_counts']=_coverage_counts(report)
  required_count=report.get('unique_units')
  if 'unique_units'not in report and unchanged_schedule:
   # Original aggregate reuse reports its already-verified recipe count as
@@ -1037,5 +1053,6 @@ def prepare(*,project,execution_root,arguments,environment,cohort,options,observ
      context['required_manifest']=dict(schema=1,path=str(manifest),sha256=expected,required=required_count)
      if indexed:context['required_native_recipes']=indexed
    result['_restart_context']=context
+  except InterruptedError:raise
   except(ValueError,OSError,KeyError,TypeError):pass
  return result

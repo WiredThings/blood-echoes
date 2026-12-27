@@ -100,8 +100,10 @@ class Loader final : public PreparedDirectory {
  std::unique_ptr<ProofAccessTrace> proof_trace;
  // Declared after files so the worker joins before its index is destroyed.
  std::optional<LooseLayout> loose_layout;
- std::unique_ptr<EntryLearner> learner;
- std::unique_ptr<EntryReadAhead> entry_pages;
+ EntryPhase startup,entry_phase;
+ EntryPhase& Phase(uint64_t hits){
+  return hits<EntryLearner::Trigger&&(startup.pages||startup.learner)?startup:entry_phase;
+ }
  std::shared_ptr<const VerifiedShard> FindProof(size_t key,const FileStamp& stamp){return proof_trace?proof_trace->Find(*proofs,key,stamp):proofs->Find(key,stamp);}
  void PutProof(size_t key,std::shared_ptr<const VerifiedShard> proof){if(proof_trace)proof_trace->Put(*proofs,key,std::move(proof));else proofs->Put(key,std::move(proof));}
  std::atomic<uint64_t> container_fallbacks{},packed_attempt_failures{};
@@ -133,10 +135,15 @@ class Loader final : public PreparedDirectory {
  };
  Input PreparePaged(size_t shard,uint64_t guest,bool packed){
   static_assert(sizeof(size_t)>=8);
-  const auto& meta=index.shards[shard];Input in;auto native=files->OpenPart(shard,false,Filename(meta.seeds),meta.file_bytes,BbCpuCache::PrefixBytes+(16u<<20),packed);auto stamp=native.OpenedStamp();Require(uint64_t(stamp.value.st_size)==meta.file_bytes,"FEX paged native size");
-  auto snapshot=entry_pages&&(packed||loose_layout)?entry_pages->Snapshot():nullptr;
+  const auto& meta=index.shards[shard];Input in;
+  auto [native,catalog]=files->OpenPaged(shard,Filename(meta.seeds),meta.file_bytes,
+      CatalogFilename(meta.catalog_hash),meta.catalog_bytes,packed);
+  auto stamp=native.OpenedStamp();Require(uint64_t(stamp.value.st_size)==meta.file_bytes,"FEX paged native size");
   const auto progress=hits.load(std::memory_order_relaxed);
-  const bool learn=learner&&progress>=EntryLearner::Trigger&&progress<EntryLearner::Finish;
+  auto& phase=Phase(progress);
+  auto snapshot=phase.pages&&(packed||loose_layout)?phase.pages->Snapshot():nullptr;
+  auto* learner=phase.learner.get();
+  const bool learn=learner&&progress>=learner->Begin()&&progress<learner->Finish();
   size_t selected{},catalog_begin{},catalog_end{};std::shared_ptr<const VerifiedShard> unit;
   {
    // Paged unit proofs are private to this Load. The real ordered trace shows
@@ -154,7 +161,7 @@ class Loader final : public PreparedDirectory {
    auto routing=FindProof(shard,stamp);
    // OpenedStamp remains the same fresh pinned-descriptor observation across
    // gate waits and native ReadRange's final fence. Never rebase it here.
-   auto catalog=files->OpenPart(shard,true,CatalogFilename(meta.catalog_hash),meta.catalog_bytes,16u<<20,packed);const auto observed=catalog.OpenedStamp();Require(uint64_t(observed.value.st_size)==meta.catalog_bytes,"FEX paged file size");
+   const auto observed=catalog.OpenedStamp();Require(uint64_t(observed.value.st_size)==meta.catalog_bytes,"FEX paged file size");
    const bool new_root=!routing;
    auto select=[&]{selected=routing->Select(guest);const auto& range=routing->catalog_ranges.at(selected);return std::pair{range.offset,range.bytes};};
    auto data=new_root?catalog.ReadSelectedRange(meta.catalog_root_bytes,observed,[&](std::span<const std::byte> prefix){
@@ -296,20 +303,17 @@ public:
    loose_layout.emplace(LooseLayout{index,digest});
   }
   std::vector<std::byte>{}.swap(directory_raw);
-  entry_pages=EntryReadAhead::FromEnvironment(files->Containers());
+  entry_phase.pages=EntryReadAhead::FromEnvironment(files->Containers());
   if(!std::getenv("BB_FEX_QA_ENTRY_PAGES")&&std::getenv("BB_FEX_CAPTURE_ROOT")){
-   try{
-    auto file=files->Open("entry-learned-v1.bin",EntryPages::MaxBytes);
-    auto pin=file.OpenedStamp();auto bytes=file.ReadRange(0,pin.value.st_size,pin);
-    Require(!memcmp(bytes.data(),"BFXHINT3",std::min<size_t>(8,bytes.size())),"FEX learned format");
-    entry_pages=std::make_unique<EntryReadAhead>(loose_layout?
-      EntryPages::Decode(bytes,*loose_layout):EntryPages::Decode(bytes,*files->Containers()));
-   }catch(...){
-    const auto* quick=std::getenv("BB_QUICKLOAD_PENDING");
-    if(!quick||std::string_view(quick)!="1")learner=std::make_unique<EntryLearner>();
+   const auto* pending=std::getenv("BB_QUICKLOAD_PENDING");
+   const bool quick=pending&&std::string_view(pending)=="1";
+   if(loose_layout)entry_phase.Load(*files,*loose_layout,false,quick);
+   else{
+    startup.Load(*files,*files->Containers(),true,quick);
+    entry_phase.Load(*files,*files->Containers(),false,quick);
    }
   }
-  proof_budget=ShardProofs::MaxBytes-(entry_pages?32u<<10:0)-OwnedDirectory::RetentionBudget-files->ContainerBytes();proofs=std::make_unique<ShardProofs>(proof_budget);
+  proof_budget=ShardProofs::MaxBytes-(entry_phase.pages?32u<<10:0)-(startup.pages?32u<<10:0)-OwnedDirectory::RetentionBudget-files->ContainerBytes();proofs=std::make_unique<ShardProofs>(proof_budget);
   try{proof_trace=ProofAccessTrace::FromEnvironment(proof_budget);}catch(const std::exception& error){std::fprintf(stderr,"FEX DISK optional QA proof trace unavailable: %s; original loading retained\n",error.what());}
   const auto routing_ready=Now();
   // Decode already admitted the complete directory's checksum, identity,
@@ -398,15 +402,8 @@ public:
    std::vector<std::byte>{}.swap(input.bytes);if(input.first_read.owns_lock())input.first_read.unlock();
    if(!installed){++raced;return result;}
    const auto progress=++hits;copied+=needed;
-   if(entry_pages){
-    if(loose_layout)entry_pages->Observe(progress,root,*loose_layout);
-    else entry_pages->Observe(progress,root,*files->Containers());
-   }else if(learner&&progress==EntryLearner::Finish)try{
-    {std::scoped_lock lock{learner->mutex};learner->sealed=true;}
-    if(loose_layout)learner->Save(*files,*loose_layout);
-    else learner->Save(*files,*files->Containers());
-    learner->rows.clear();
-   }catch(...){std::fprintf(stderr,"FEX optional learning skipped\n");}
+   if(loose_layout)entry_phase.Observe(progress,root,*files,*loose_layout);
+   else Phase(progress).Observe(progress,root,*files,*files->Containers());
    if(hits.load()<=8)std::printf("FEX DISK loaded shard=%zu unit_bytes=%zu shard_code_bytes=%zu; original compiled unit only, no IR/codegen\n",size_t(shard),needed,checked.code_bytes);
    if(progress%256==0){
     if(BbAudit::EnabledFor(98))BbAudit::Record(98,BbAudit::Now(),0,0,progress);

@@ -437,9 +437,11 @@ namespace {
 /// FailOnBinaryArchiveMiss first (an archive hit skips the compiler), the regular creation
 /// otherwise. Persistence records every descriptor for a fresh Flush; loaded archives stay
 /// lookup-only. The nonpersistent transient compilation archive retains its prior behavior.
-template <typename Archive,typename Descriptor, typename Create, typename Add>
+template <typename Archive,typename Descriptor, typename Create, typename Add,
+          typename Lookup = std::nullptr_t>
 id CreateWithArchive(Archive& impl, bool archive_loaded, Descriptor* descriptor,
-                     Create create, Add add, bool& from_archive, std::string& error,bool allow_compile=true,bool* compiled=nullptr) {
+                     Create create, Add add, bool& from_archive, std::string& error,bool allow_compile=true,bool* compiled=nullptr,
+                     Lookup lookup = nullptr) {
     BbAudit::Scope detailed_audit{BbAudit::MetalPSO,0,100000};
     CompileAudit audit{"pso"};
     audit.cached = 0;
@@ -465,6 +467,17 @@ id CreateWithArchive(Archive& impl, bool archive_loaded, Descriptor* descriptor,
             }
             ns_error = nil;
         }
+    }
+    if constexpr (!std::is_same_v<Lookup, std::nullptr_t>) {
+        if (id state = lookup()) {
+            from_archive = true;
+            audit.ok = true;
+            audit.cached = true;
+            record();
+            return state;
+        }
+        // A per-recipe probe must never leak its archive into the normal factory.
+        descriptor.binaryArchives = archive ? @[ archive ] : @[];
     }
     if(!allow_compile){error="native pipeline archive miss; preparation deferred";return nil;}
     if(compiled)*compiled=true;
@@ -735,7 +748,7 @@ const RenderPipeline* PsoCache::GetRenderPipeline(const Vulkan::GraphicsPipeline
                 *vs, fs, error);
             from_archive = artifact.archive_hit;
             id state = artifact.state;
-            if (!artifact.handled) state = CreateWithArchive(
+            if (!artifact.handled) state = GamePso::CreateRuntime(*this, artifact,
                 *impl, archive_loaded, desc,
                 [&](MTLPipelineOption options, NSError** err) {
                     BbMetalPhase::Call bb_metal_call_740{BbMetalPhase::PsoKind(false, (std::uint64_t(options) & std::uint64_t(MTLPipelineOptionFailOnBinaryArchiveMiss)) != 0)}; id<MTLRenderPipelineState> bb_metal_result=[impl->mtl_device newRenderPipelineStateWithDescriptor:desc
@@ -846,7 +859,7 @@ const ComputePipeline* PsoCache::GetComputePipeline(const Vulkan::ComputePipelin
                 *cs, nullptr, error);
             from_archive = artifact.archive_hit;
             id state = artifact.state;
-            if (!artifact.handled) state = CreateWithArchive(
+            if (!artifact.handled) state = GamePso::CreateRuntime(*this, artifact,
                 *impl, archive_loaded, desc,
                 [&](MTLPipelineOption options, NSError** err) {
                     BbMetalPhase::Call bb_metal_call_851{BbMetalPhase::PsoKind(true, (std::uint64_t(options) & std::uint64_t(MTLPipelineOptionFailOnBinaryArchiveMiss)) != 0)}; id<MTLComputePipelineState> bb_metal_result=[impl->mtl_device newComputePipelineStateWithDescriptor:desc
@@ -916,7 +929,7 @@ bool MakeKernel(PsoCache& owner, PsoCache::Impl& impl, bool archive_loaded, Tess
         shader, nullptr, error);
     archived = artifact.archive_hit;
     id state = artifact.state;
-    if (!artifact.handled) state = CreateWithArchive(
+    if (!artifact.handled) state = GamePso::CreateRuntime(owner, artifact,
         impl, archive_loaded, desc,
         [&](MTLPipelineOption options, NSError** err) {
             BbMetalPhase::Call bb_metal_call_921{BbMetalPhase::PsoKind(true, (std::uint64_t(options) & std::uint64_t(MTLPipelineOptionFailOnBinaryArchiveMiss)) != 0)}; id<MTLComputePipelineState> bb_metal_result=[impl.mtl_device newComputePipelineStateWithDescriptor:desc

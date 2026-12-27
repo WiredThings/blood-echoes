@@ -52,6 +52,72 @@ static int Containers(const fs::path& root,const std::string& operation){
  std::printf("PASS Python-published container ranges=%zu opens=%llu reuses=%llu retained=%llu index_bytes=%zu operation=%s\n",count,(unsigned long long)statistics[0],(unsigned long long)statistics[1],(unsigned long long)statistics[4],files.ContainerBytes(),operation.c_str());
  return 0;
 }
+static void PackedPair(const fs::path& root,bool split){
+ Directory directory{};directory.shards.push_back({1,1,{},{},1});
+ const size_t packs=split?2:1,route=88+40*packs;
+ std::vector<std::byte> index(route+16+32);
+ memcpy(index.data(),"BFXPACK1",8);
+ index[72]=std::byte{1};index[80]=std::byte(packs);
+ for(size_t slot=0;slot<packs;++slot){
+  index[88+40*slot]=std::byte(slot);
+  index[120+40*slot]=std::byte{65};
+ }
+ index[route]=std::byte{48};index[route+8]=std::byte{64};index[route+15]=std::byte(split);
+ const auto digest=BbCpuCache::Hash(std::span<const std::byte>(index).first(index.size()-32));
+ memcpy(index.data()+index.size()-32,digest.data(),32);
+ OwnedDirectory files(root,true);files.ConfigureContainers(std::move(index),directory,{});
+ const auto path=root/files.Containers()->Resolve(0,false,1)->name;
+ const auto catalog=root/files.Containers()->Resolve(0,true,1)->name;
+ std::string bytes(65,'_');bytes[48]='a';bytes[64]=split?'_':'b';WriteData(path,bytes.c_str());
+ if(split){bytes[64]='b';WriteData(catalog,bytes.c_str());}
+ auto open_pair=[&]{return files.OpenPaged(0,"one",1,"two",1,true);};
+ auto cold=open_pair();
+ assert(files.Statistics()[0]==packs);
+ stat_calls=0;
+ auto pair=open_pair();
+ assert(stat_calls==(split?4:2));
+ const auto a=pair.native.OpenedStamp(),b=pair.catalog.OpenedStamp();
+ assert(a.offset==48&&b.offset==64&&!(a==b));
+ assert(pair.catalog.ReadRange(0,1,b)[0]==std::byte{'b'});
+ assert(pair.native.ReadRange(0,1,a)[0]==std::byte{'a'});
+ assert(stat_calls==(split?6:4));
+ Refuses([&]{pair.native.ReadRange(0,1,b);});
+ if(!split){
+  const auto& layout=*files.Containers();
+  EntryPhase first;
+  first.Load(files,layout,true,false);
+  assert(!first.pages&&first.learner&&first.learner->Begin()==32256);
+  first.learner->Add(pair.native.Slot(),a,0,1);
+  first.Observe(34815,root,files,layout);
+  assert(!fs::exists(root/OwnedDirectory::HintName(true)));
+  first.Observe(34816,root,files,layout);
+  EntryPhase warm;
+  warm.Load(files,layout,true,true);
+  assert(warm.pages&&!warm.learner);
+  warm.Observe(31231,root,files,layout);
+  assert(!warm.pages->Snapshot());
+  warm.Observe(31232,root,files,layout);
+  for(int i=0;i<2000&&!warm.pages->Snapshot();++i)usleep(1000);
+  auto snapshot=warm.pages->Snapshot();
+  assert(snapshot&&pair.native.ReadRange(0,1,a,snapshot.get())[0]==std::byte{'a'}&&snapshot->served==1);
+  warm.Observe(35072,root,files,layout);
+  assert(!warm.pages->Snapshot());
+  // A correctly checksummed startup hint cannot replace the scene hint.
+  fs::rename(root/OwnedDirectory::HintName(true),root/OwnedDirectory::HintName(false));
+  EntryPhase wrong,quick;
+  wrong.Load(files,layout,false,false);
+  quick.Load(files,layout,true,true);
+  assert(!wrong.pages&&wrong.learner&&wrong.learner->Begin()==53760);
+  assert(!quick.pages&&!quick.learner);
+  fs::remove(root/OwnedDirectory::HintName(false));
+  std::puts("PASS packed startup learning, retirement, phase mismatch and quick restart");
+ }
+ Write(path,'x');
+ Refuses([&]{pair.native.ReadRange(0,1,a);});
+ if(!split)Refuses([&]{pair.catalog.ReadRange(0,1,b);});
+ Refuses([&]{open_pair();});
+ fs::remove(path);if(split)fs::remove(catalog);
+}
 static void HintAdmission(){
  // One indexed pack with one full page and a short final page.
  std::vector<std::byte> raw(88+40+32);
@@ -171,7 +237,27 @@ int main(int argc,char** argv){
    fs::remove(root/name);fs::remove(root/"entry-learned-v1.bin");
    std::puts("PASS learned loose hints, retirement, stale directory and coverage");
   }
+  PackedPair(root,false);PackedPair(root,true);
+  std::puts("PASS shared and split packed file stamps, bounds and mutation");
   Write(root/"one",'a');Write(root/"two",'b');
+  {
+   OwnedDirectory paired(root,true);
+   stat_calls=0;
+   auto cold=paired.OpenPaged(7,"one",1,"two",1,false);
+   assert(stat_calls==4&&cold.native.Slot()==14&&cold.catalog.Slot()==15);
+   stat_calls=0;
+   auto warm=paired.OpenPaged(7,"one",1,"two",1,false);
+   assert(stat_calls==3&&paired.Statistics()[1]==2);
+   assert(warm.native.ReadRange(0,1,warm.native.OpenedStamp()).size()==1);
+   assert(warm.catalog.ReadRange(0,1,warm.catalog.OpenedStamp()).size()==1&&stat_calls==5);
+   fs::rename(root/"two",root/"two.old");Write(root/"two",'z');
+   auto replaced=paired.OpenPaged(7,"one",1,"two",1,false);
+   assert(replaced.catalog.ReadRange(0,1,replaced.catalog.OpenedStamp())[0]==std::byte{'z'});
+   Write(root/"two",'w');
+   Refuses([&]{replaced.catalog.ReadRange(0,1,replaced.catalog.OpenedStamp());});
+   fs::rename(root/"two.old",root/"two");
+   Refuses([&]{paired.OpenPaged(7,"one",1,"../two",1,false);});
+  }
   OwnedDirectory baseline(root),cached(root,true);
   for(size_t n=0;n<1000;++n)for(auto name:{"one","two"})assert(Get(baseline,name)==Get(cached,name));
   assert(baseline.Statistics()[0]==2000&&cached.Statistics()[0]==2&&cached.Statistics()[1]==1998&&cached.Statistics()[4]==2);

@@ -212,6 +212,23 @@ class Recovery(unittest.TestCase):
   self.assertEqual(value['native_recovery']['covered_recipes'],3)
   self.assertFalse(value['native_recovery']['full_required_queue_invoked'])
   self.assertFalse(invoked.call_args.kwargs['manifest'].exists())
+ def test_repair_timeout_defers_without_retry_or_full_queue(self):
+  schedule,_,_=self.indexed_schedule()
+  report=dict(status='partial',budget_deferred=True,repair_local_environment_reused=True)
+  with patch.object(launcher,'_run_required_queue',return_value=report) as invoked:
+   self.assertEqual(self.repair(schedule,None),dict(status='pso-delta-pending',reason='repair-native-time'))
+   invoked.assert_called_once()
+   self.assertTrue(invoked.call_args.kwargs['repair'])
+ def test_incremental_cancellation_never_falls_through_to_ordinary_preparation(self):
+  schedule=self.schedule()
+  del schedule['_warm_native_recovery']
+  schedule['_warm_pso_delta']=['new.key']
+  with patch.object(launcher,'_selected_pages',side_effect=InterruptedError('cancelled')):
+   with self.assertRaisesRegex(InterruptedError,'cancelled'):
+    launcher._prepare_new_keys(schedule=quick._WarmSchedule(schedule,None),project=self.f.root,
+        runtime_profile=None,component={'native_layout':{}},gpu=self.f.gpu,cohort=self.f.cohort,
+        environment=self.f.env,options={},check=lambda **kw:None,runner=None,backend=self.f.stage/'library',
+        configure_capture=self.f.capture)
  def test_unusable_registered_environment_retries_only_the_selected_recipe(self):
   schedule,line,recipe=self.indexed_schedule()
   attempts=[]
@@ -524,6 +541,16 @@ class Recovery(unittest.TestCase):
    repaired=self.publish(b'next repaired generation',12);self.events['events'].append([1,3,0,str(repaired).lstrip('/')]);return report
   with patch.object(launcher,'_run_required_queue',side_effect=runner),patch.object(quick,'_inventory',side_effect=AssertionError('whole output reinventory')):
    self.assertEqual(self.repair(schedule,None)['status'],'required-artifacts-repaired')
+
+ def test_selected_library_timeout_stops_before_registration_or_full_retry(self):
+  def verify(*args,library_delta,**kwargs):
+   library_delta['plan']={'keys':('a'*64,)}
+   return True
+  with patch.object(journal,'unchanged',return_value=True),patch.object(quick,'_products_current',side_effect=verify),patch.object(
+     quick,'_register_library_delta',side_effect=AssertionError('registered after timeout')):
+   with self.assertRaisesRegex(launcher._DeltaBudget,'native-time'):
+    launcher._prepare_pso_libraries({}, {}, {'journal':{},'scope':{'roots':[]}}, {},
+        lambda *_:dict(status='stopped',stop_kind='time-budget'),lambda:None)
 
  def test_selected_library_pin_failure_replays_only_the_same_request_keys(self):
   from unittest.mock import Mock

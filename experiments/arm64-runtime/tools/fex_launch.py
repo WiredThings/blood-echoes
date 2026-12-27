@@ -717,15 +717,14 @@ def prepare(executable,arguments,environment,*,stage,project,runner=subprocess.r
     original_index=dict(record['index'])if isinstance(record.get('index'),dict)else None
     repair_pin=repair_request_state(repair)
     repair_ack=record.get('repair_ack')
-    acknowledged=(repair_pin is not None and policy_matches and record.get('key')==key
-                  and record.get('static_plan_identity')==static_plan_identity and isinstance(repair_ack,dict)
+    matches=(policy_matches and record.get('key')==key and record.get('static_plan_identity')==static_plan_identity)
+    acknowledged=(repair_pin is not None and matches and isinstance(repair_ack,dict)
                   and repair_ack.get('state')==repair_pin
                   and re.fullmatch('[0-9a-f]{64}',str(repair_ack.get('sha256','')))is not None)
     repair_pending=os.path.lexists(repair)and not acknowledged
+    base_ready=matches and not repair_pending
     if idle_key is not None:
-        need(not repair_pending and policy==3 and policy_matches and record.get('key')==key
-             and record.get('static_plan_identity')==static_plan_identity
-             and current_product(index,record.get('index',{}),refresh=True),'idle generation not ready')
+        need(policy==3 and base_ready and current_product(index,record.get('index',{}),refresh=True),'idle generation not ready')
     captures=[];capture_states=[]
     # A managed Play with an existing scheduler selection may run the last
     # admitted generation immediately. Do not acknowledge the new captures.
@@ -738,7 +737,7 @@ def prepare(executable,arguments,environment,*,stage,project,runner=subprocess.r
             hint=_private_hint(runtime_profile.work_root/'idle-fex.json',8192)['body']
             handoff=hint.get('schema')==1 and hint.get('key')==key and allow_idle_handoff(runtime_profile,'fex')
         except (OSError,KeyError,TypeError,ValueError):pass
-    if policy_matches and (reuse_session or handoff) and record.get('key')==key and record.get('static_plan_identity')==static_plan_identity and current_product(index,record.get('index',{}),refresh=True)and not repair_pending:
+    if base_ready and (reuse_session or handoff) and current_product(index,record.get('index',{}),refresh=True):
         # F3 still requires its own supervisor proof. The separate managed
         # Play shortcut neither grants nor reports same-session reuse.
         if handoff:capture_work['idle_handoff']=True
@@ -747,9 +746,7 @@ def prepare(executable,arguments,environment,*,stage,project,runner=subprocess.r
         memos=root/'capture-inventories';memos.mkdir(mode=0o700,exist_ok=True);directory(memos)
         # Only a usable, independently admitted base can defer discovery.
         # Initial planning and native repairs still see the complete input set.
-        if (layout and policy_matches and record.get('key')==key and not repair_pending
-            and record.get('static_plan_identity')==static_plan_identity
-            and current_product(index,record.get('index',{}))):
+        if layout and base_ready and (idle_key is not None or current_product(index,record.get('index',{}))):
             capture_work['legacy_scans_remaining']=1
         discovery_started=time.monotonic()
         captures=observed_captures(generations,generation,manifest,memos,capture_work,dedicated_root=capture_root)
@@ -759,7 +756,9 @@ def prepare(executable,arguments,environment,*,stage,project,runner=subprocess.r
             # could either drop old entries or acknowledge unseen input.
             return finish(record,True)
         capture_states=dict(schema=2,count=len(captures),sha256=fingerprint([[state(path),state(path.with_suffix('.json'))if path.with_suffix('.json').exists()else None]for path in captures]))
-        if policy_matches and record.get('key')==key and record.get('static_plan_identity')==static_plan_identity and record.get('capture_states')==capture_states and current_product(index,record.get('index',{}),refresh=True)and not repair_pending:cached=record
+        # Discovery touches the filesystem. Recheck the index before accepting its result.
+        if base_ready and record.get('capture_states')==capture_states and current_product(index,record.get('index',{}),refresh=True):
+            cached=record
     if cached is None:
         counts={}
         raw=incremental_plan(generation,record,static_plan_identity,manifest,captures,counts=counts,

@@ -201,67 +201,90 @@ def _prepared(executable, arguments, env, project, inputs, options, mode,
     from quick_restart_preparation import binding as restart_binding
     restart = restart_binding(executable=executable, arguments=arguments, environment=env,
         cohort=cohort, stage=code_root, archive_identity=identity,**kw(runtime_profile),**({"idle":True} if idle else {}))
-    # Test the original same-supervisor receipt BEFORE ordinary library/helper
-    # batches. A miss cannot authorize reuse of an earlier selection.
-    if restart is not None and env.get('BB_QUICKLOAD_PENDING')=='1' and mode in (None,'','auto','load'):
-        from quick_restart_preparation import f3_offline_predecessor,prepared_local
-        f3_binding=restart
-        previous=prepared_local(bound=restart,environment=env,gpu=env['BB_GPU_USER_DIR'],**kw(runtime_profile))
-        if previous is None and env.get('BB_ONLINE')=='0' and 'patches' in inputs:
-            predecessor=f3_offline_predecessor(restart,inputs['patches'])
-            if predecessor is not None:
-                previous=prepared_local(bound=predecessor,environment=env,gpu=env['BB_GPU_USER_DIR'],**kw(runtime_profile))
-                if previous is not None:f3_binding=predecessor
-        if previous is not None:
-            if game_prepare is None:
-                from launcher_game_pso import prepare as game_prepare
-            with preparation_phase('game-preparation'):
-                reused=game_prepare(project=project,execution_root=code_root,arguments=arguments,
-                    environment={**env,**previous},cohort=cohort,options=options,observe=observe,
-                    restart_binding=f3_binding,resume_only=True,**kw(runtime_profile))
-            if reused is not None and reused.get('status')=='same-supervisor-f3-schedule-reused':
-                capture=reused.get('capture_environment',{})
-                if set(capture)-{'BB_FETCH_CAPTURE_ROOT','BB_FETCH_CAPTURE_GAME_ROOT'}:
-                    raise ValueError('unexpected runtime capture environment')
-                after=observe()
-                if qa_protection and (after['locked']or after['pressure']==4 or after['swap_mib']-before['swap_mib']>2048):
-                    raise RuntimeError('protection after F3 preparation reuse')
-                env.update(previous);env.update(capture)
-                if f3_binding is not restart:
-                    reused=dict(reused,offline_menu_patch_transition=True)
-                    print('F3 preparation reuse: exact offline menu patch transition',flush=True)
-                return env,dict(schema=1,status='prepared',requested=mode or 'auto',
-                    local=dict(status='prepared',builder_invoked=False,same_supervisor_reused=True),
-                    game_pso=reused,fixed_helpers=dict(status='same-supervisor-reused'),
-                    cohort=cohort,before=before,after=after,original_arguments_preserved=True,
-                    formal_data_modified=False)
-    def runtime_fallback(reason):
-        # Incomplete scheduling evidence never authorizes stale
-        # capture roots, build IDs or completion receipts cross a miss.
-        for name in ('BB_FETCH_CAPTURE_ROOT','BB_FETCH_CAPTURE_GAME_ROOT'):
-            env.pop(name,None)
-        updates,local=local_prepare(mode='record',gpu_root=env['BB_GPU_USER_DIR'],
-            cohort=cohort,engine='arm64',graphics=True,**kw(runtime_profile))
+    automatic=mode in (None,'','auto')
+    quickload=env.get('BB_QUICKLOAD_PENDING')=='1'
+    can_reuse=automatic or mode=='load'
+    gpu=env['BB_GPU_USER_DIR']
+    capture_names={'BB_FETCH_CAPTURE_ROOT','BB_FETCH_CAPTURE_GAME_ROOT'}
+
+    def checked(phase):
+        sample=observe()
+        if qa_protection and (sample['locked'] or sample['pressure']==4 or sample['swap_mib']-before['swap_mib']>2048):
+            raise RuntimeError('protection '+phase)
+        return sample
+
+    def game(environment,**extra):
+        run=game_prepare
+        if run is None:
+            from launcher_game_pso import prepare as run
+        with preparation_phase('game-preparation'):
+            return run(project=project,execution_root=code_root,arguments=arguments,
+                environment=environment,cohort=cohort,options=options,observe=observe,**kw(runtime_profile),**extra)
+
+    def apply_capture(capture):
+        if set(capture)-capture_names:raise ValueError('unexpected runtime capture environment')
+        env.update(capture)
+
+    def result(status,local,game_report,after,**extra):
+        return env,dict(schema=1,status=status,requested=mode or 'auto',local=local,game_pso=game_report,
+            cohort=cohort,before=before,after=after,original_arguments_preserved=True,formal_data_modified=False,**extra)
+
+    def pending(reason,local_env=None,diagnostic=None,detail=None):
+        if not automatic and reason in ('local-library-delta-pending','pso-delta-pending'):
+            raise RuntimeError('explicit local Metal preparation stopped: '+(detail or reason))
+        game_report=dict(status=reason)
+        if detail:game_report['reason']=detail
+        # Only journal pagination guarantees progress on an immediate retry.
+        if idle:
+            return env,dict(status='partial' if reason=='history-recovery-pending' else 'unavailable',
+                            diagnostic=diagnostic or {},game_pso=game_report)
+        for name in capture_names:env.pop(name,None)
+        if local_env:
+            if reason=='pso-delta-pending' and diagnostic and 'restart_schedule_published' in diagnostic:
+                # A single miss would rewrite the entire aggregate at startup.
+                # Load individual archives for this launch while idle work is pending.
+                env['BB_MTL_PERSIST_WARM_ARCHIVE']='0'
+                game_report['restart_schedule_published']=diagnostic['restart_schedule_published']
+            env.update(local_env)
+            local=dict(status='load',reason='validated-per-key',builder_invoked=False)
+            return result('recovery-pending',local,game_report,checked('during unchanged preparation reuse'))
+        updates,local=local_prepare(mode='record',gpu_root=gpu,cohort=cohort,engine='arm64',graphics=True,**kw(runtime_profile))
         if local.get('status')!='record' or local.get('builder_invoked') is not False:
             raise ValueError('unexpected recording policy')
         env.update(updates)
-        after=observe()
-        if qa_protection and (after['locked'] or after['pressure']==4 or after['swap_mib']-before['swap_mib']>2048):
-            raise RuntimeError('protection after recording selection')
-        return env,dict(status='record',requested=mode or 'auto',local=local,
-            game_pso=dict(status=reason),cohort=cohort,before=before,after=after,
-            original_arguments_preserved=True,formal_data_modified=False)
-    if (env.get('BB_QUICKLOAD_PENDING')=='1' and env.get('BB_ONLINE')=='0'
-            and env.get('BB_RESTART_SUPERVISED')=='1' and mode in (None,'','auto','load')):
-        return runtime_fallback('f3-runtime-source-fallback')
+        return result('record',local,game_report,checked('after recording selection'))
+
+    # Test the original same-supervisor receipt BEFORE ordinary library/helper
+    # batches. A miss cannot authorize reuse of an earlier selection.
+    if restart is not None and quickload and can_reuse:
+        from quick_restart_preparation import f3_offline_predecessor,prepared_local
+        f3_binding=restart
+        previous=prepared_local(bound=restart,environment=env,gpu=gpu,**kw(runtime_profile))
+        if previous is None and env.get('BB_ONLINE')=='0' and 'patches' in inputs:
+            predecessor=f3_offline_predecessor(restart,inputs['patches'])
+            if predecessor is not None:
+                previous=prepared_local(bound=predecessor,environment=env,gpu=gpu,**kw(runtime_profile))
+                if previous is not None:f3_binding=predecessor
+        if previous is not None:
+            reused=game({**env,**previous},restart_binding=f3_binding,resume_only=True)
+            if reused is not None and reused.get('status')=='same-supervisor-f3-schedule-reused':
+                after=checked('after F3 preparation reuse')
+                env.update(previous)
+                if reused.get('pso_pending'):env['BB_MTL_PERSIST_WARM_ARCHIVE']='0'
+                apply_capture(reused.get('capture_environment',{}))
+                if f3_binding is not restart:
+                    reused=dict(reused,offline_menu_patch_transition=True)
+                    print('F3 preparation reuse: exact offline menu patch transition',flush=True)
+                local=dict(status='prepared',builder_invoked=False,same_supervisor_reused=True)
+                return result('prepared',local,reused,after,fixed_helpers=dict(status='same-supervisor-reused'))
+    if quickload and can_reuse and env.get('BB_ONLINE')=='0' and env.get('BB_RESTART_SUPERVISED')=='1':
+        return pending('f3-runtime-source-fallback')
     # Ordinary Play can reuse the same completed work across supervisors, but
     # only with continuous source/product history and the current registered
     # compiler environment. It never inherits F3's checkpoint/offline behavior.
     from quick_restart_preparation import prepared_warm,warm_anchor,publish,publish_warm,allow_idle_handoff
     def reuse_check():
-        sample=observe()
-        if qa_protection and (sample['locked']or sample['pressure']==4 or sample['swap_mib']-before['swap_mib']>2048):
-            raise RuntimeError('protection during unchanged preparation reuse')
+        checked('during unchanged preparation reuse')
     prepared_source=None;prepared_anchor=None;prepared_ready=None;source_check_after=0
     def source_check():
         nonlocal source_check_after
@@ -273,36 +296,37 @@ def _prepared(executable, arguments, env, project, inputs, options, mode,
         supported=(runtime_profile is not None and
                    runtime_profile.bundle.local.get('catalogue_scoped_source_schema')==1)
         return prepare_automatic_source(catalogue_scoped=supported and catalogue_scoped is not False,**values)
-    def confirmed_source(result,check):
+    def confirmed_source(view,check,anchor,expected_ready):
         from startup_change_journal import unchanged
         from quick_restart_preparation import source_scope
         from launcher_game_catalog import file_sha
-        snapshot=result.get('_snapshot_history')if result is not None else None
-        if result is not None and prepared_anchor is not None and snapshot is not None and str(result['game_root'])in snapshot['roots']and source_scope(prepared_anchor['binding'])==prepared_anchor['scope']and unchanged(prepared_anchor['journal'],prepared_anchor['scope']['roots'])and unchanged(snapshot['journal'],snapshot['roots'])and file_sha(Path(result['game_root']).parent/'READY.json',check)[0]==prepared_ready:
-            return dict(source=prepared_anchor,snapshot=snapshot,game_root=str(result['game_root']),
-                        snapshot_ready_sha256=prepared_ready,source_kind=result.get('source_kind'),
-                        source_identity=result.get('source_identity'))
-        return None
+        if view is None or anchor is None:return None
+        snapshot=view.get('_snapshot_history')
+        root=str(view['game_root'])
+        if snapshot is None or root not in snapshot['roots']:return None
+        ready=file_sha(Path(root).parent/'READY.json',check)[0]
+        if expected_ready is not None and ready!=expected_ready:return None
+        if (source_scope(anchor['binding'])!=anchor['scope']
+                or not unchanged(anchor['journal'],anchor['scope']['roots'])
+                or not unchanged(snapshot['journal'],snapshot['roots'])):return None
+        return dict(source=anchor,snapshot=snapshot,game_root=root,snapshot_ready_sha256=ready,
+                    source_kind=view.get('source_kind'),source_identity=view.get('source_identity'))
     def prepare_current_source(*,catalogue_scoped=None):
         nonlocal prepared_source,prepared_anchor,prepared_ready
-        from startup_change_journal import unchanged
-        from quick_restart_preparation import source_scope
-        cached=confirmed_source(prepared_source,source_check)
+        cached=confirmed_source(prepared_source,source_check,prepared_anchor,prepared_ready)
         if cached is not None and (catalogue_scoped is None or
                                   bool(cached['source_kind'])==catalogue_scoped):return cached
         current=warm_anchor(restart)
         if current is None:return None
         with preparation_phase('source-view'):
-            prepared_source=original_source(catalogue_scoped=catalogue_scoped,
-                project=project,gpu_root=env['BB_GPU_USER_DIR'],stage=code_root,
+            view=original_source(catalogue_scoped=catalogue_scoped,
+                project=project,gpu_root=gpu,stage=code_root,
                 arguments=arguments,environment=env,check=source_check,**kw(runtime_profile))
         reuse_check()
-        if source_scope(current['binding'])!=current['scope']or not unchanged(current['journal'],current['scope']['roots']):return None
-        prepared_anchor=current
-        view=Path(prepared_source['game_root'])
-        from launcher_game_catalog import file_sha
-        prepared_ready=file_sha(view.parent/'READY.json',source_check)[0]
-        return confirmed_source(prepared_source,source_check)
+        proof=confirmed_source(view,source_check,current,None)
+        if proof is not None:
+            prepared_source,prepared_anchor,prepared_ready=view,current,proof['snapshot_ready_sha256']
+        return proof
     def revalidate_source(context):
         proof=prepare_current_source(catalogue_scoped='source_kind' in context)
         if proof is None or proof['game_root']!=context['game_root']or proof['snapshot_ready_sha256']!=context['snapshot_ready_sha256']:return None
@@ -311,7 +335,7 @@ def _prepared(executable, arguments, env, project, inputs, options, mode,
     def reuse_prepared_source(**values):
         nonlocal prepared_source
         result=prepared_source;prepared_source=None
-        if confirmed_source(result,values['check'])is not None:return result
+        if confirmed_source(result,values['check'],prepared_anchor,prepared_ready)is not None:return result
         return original_source(**values)
     def prepare_library_delta(local, keys):
         from local_metal_builder import build
@@ -323,60 +347,43 @@ def _prepared(executable, arguments, env, project, inputs, options, mode,
             raise RuntimeError('local Metal preparation stopped: ' + result.get('error', 'unspecified stop'))
         return result
 
-    if restart is not None and env.get('BB_QUICKLOAD_PENDING')!='1'and mode in(None,'','auto','load'):
+    if restart is not None and not quickload and can_reuse:
         diagnostic={};recovery_local={}
         lookup_started=time.monotonic()
-        schedule=prepared_warm(bound=restart,environment=env,gpu=env['BB_GPU_USER_DIR'],check=reuse_check,diagnostic=diagnostic,source_revalidate=revalidate_source,source_prepare=prepare_current_source,
-            prepare_library_delta=prepare_library_delta,allow_pso_delta=mode in(None,'','auto'),
-            recovery_seconds=(5.0 if idle else 2.0) if mode in (None,'','auto') else None,recovery_local=recovery_local,
-            **({'foreground':True} if not idle and runtime_profile is not None and mode in (None,'','auto')
+        schedule=prepared_warm(bound=restart,environment=env,gpu=gpu,check=reuse_check,diagnostic=diagnostic,source_revalidate=revalidate_source,source_prepare=prepare_current_source,
+            prepare_library_delta=prepare_library_delta,allow_pso_delta=automatic,
+            recovery_seconds=(5.0 if idle else 2.0) if automatic else None,recovery_local=recovery_local,
+            **({'foreground':True,'publish_restart':lambda context,local:publish(
+                    bound=restart,context=context,gpu=gpu,local_environment=local,pso_pending=True,
+                    check=reuse_check,**kw(runtime_profile))} if not idle and runtime_profile is not None and automatic
                 and env.get('BB_ARM_IDLE_MAINTENANCE')=='1' and allow_idle_handoff(runtime_profile,'gpu') else {}))
         diagnostic['lookup_seconds']=round(time.monotonic()-lookup_started,6)
         print('Metal preparation reuse: '+json.dumps(dict(status='accepted'if schedule is not None else'miss',**diagnostic),sort_keys=True),flush=True)
-        if idle and schedule is None:
-            return env,dict(status='partial' if diagnostic.get('last_check')=='recovery-deferred' else 'unavailable',
-                            diagnostic=diagnostic)
-        if schedule is None and diagnostic.get('last_check')=='recovery-deferred':
-            if recovery_local:
-                for name in ('BB_FETCH_CAPTURE_ROOT','BB_FETCH_CAPTURE_GAME_ROOT'):
-                    env.pop(name,None)
-                reuse_check()
-                env.update(recovery_local)
-                return env,dict(schema=1,status='recovery-pending',requested=mode or 'auto',
-                    local=dict(status='load',reason='validated-per-key',builder_invoked=False),
-                    game_pso=dict(status='history-recovery-pending'),cohort=cohort,
-                    before=before,after=observe(),original_arguments_preserved=True,formal_data_modified=False)
-            return runtime_fallback('history-recovery-pending')
-        if schedule is not None:
-            if game_prepare is None:
-                from launcher_game_pso import prepare as game_prepare
-            with preparation_phase('game-preparation'):
-                reused=game_prepare(project=project,execution_root=code_root,arguments=arguments,
-                    environment={**env,**schedule['local']},cohort=cohort,options=options,observe=observe,
-                    warm_schedule=schedule,resume_only=True,**kw(runtime_profile))
+        if schedule is None:
+            reason={'recovery-deferred':'history-recovery-pending',
+                    'local-library-delta-pending':'local-library-delta-pending',
+                    'pso-delta-deferred':'pso-delta-pending'}.get(diagnostic.get('last_check'))
+            if reason:return pending(reason,recovery_local,diagnostic)
+            if idle:return env,dict(status='unavailable',diagnostic=diagnostic)
+        else:
+            reused=game({**env,**schedule['local']},warm_schedule=schedule,resume_only=True)
             if reused is not None and reused.get('status')=='pso-delta-pending':
-                return runtime_fallback('pso-delta-pending')
+                return pending('pso-delta-pending',diagnostic=diagnostic,detail=reused.get('reason'))
             if reused is not None and reused.get('status')in('unchanged-preparation-schedule-reused','required-artifacts-repaired','required-keys-prepared'):
-                reuse_check();env.update(schedule['local']);env.update(reused['capture_environment'])
+                reuse_check();env.update(schedule['local']);apply_capture(reused['capture_environment'])
                 reused['restart_schedule_published']=not idle and publish(bound=restart,context=schedule['context'],
-                    gpu=env['BB_GPU_USER_DIR'],check=reuse_check,local_environment=env,**kw(runtime_profile))
+                    gpu=gpu,check=reuse_check,local_environment=env,**kw(runtime_profile))
                 delta = schedule.get('_warm_library_delta')
-                after = observe()
-                if delta is not None and qa_protection and (after['locked'] or after['pressure'] == 4
-                        or after['swap_mib'] - before['swap_mib'] > 2048):
-                    raise RuntimeError('protection after incremental local Metal preparation')
+                after=checked('after incremental local Metal preparation')
                 local_result = (dict(status='prepared',builder_invoked=True,incremental_requests=True,**delta)
                                 if delta is not None else
                                 dict(status='prepared',builder_invoked=False,unchanged_schedule_reused=True))
-                return env,dict(schema=1,status='prepared',requested=mode or 'auto',
-                    local=local_result,
-                    game_pso=reused,fixed_helpers=dict(status='unchanged-schedule-reused'),cohort=cohort,
-                    before=before,after=after,original_arguments_preserved=True,formal_data_modified=False)
+                return result('prepared',local_result,reused,after,fixed_helpers=dict(status='unchanged-schedule-reused'))
     if idle:
         return env,dict(status='unavailable')
     anchor=warm_anchor(restart)
     with preparation_phase('local-libraries'):
-        updates, report = local_prepare(mode=mode or 'auto', gpu_root=env['BB_GPU_USER_DIR'],
+        updates, report = local_prepare(mode=mode or 'auto', gpu_root=gpu,
                                        cohort=cohort, engine='arm64', graphics=True,**kw(runtime_profile))
     env.update(updates)
     # Finalization has its own report; retain the first pass's actual work so
@@ -394,24 +401,16 @@ def _prepared(executable, arguments, env, project, inputs, options, mode,
     game_report = dict(status='deferred', reason='local toolchain is not ready')
     restart_context = None
     if report['status'] in ('prepared', 'record', 'source-fallback') and mode != 'record':
-        if game_prepare is None:
-            from launcher_game_pso import prepare as game_prepare
-        with preparation_phase('game-preparation'):
-            game_kwargs = dict(project=project, execution_root=code_root,
-                arguments=arguments, environment=env, cohort=cohort, options=options, observe=observe)
-            game_kwargs.update(kw(runtime_profile))
-            if prepared_source is not None or source_view_prepare is not None:game_kwargs['source_view_prepare']=reuse_prepared_source
-            if restart is not None:game_kwargs['restart_binding'] = restart
-            game_report = game_prepare(**game_kwargs)
-        restart_context = game_report.pop('_restart_context', None)
-        capture = game_report.get('capture_environment', {})
-        if set(capture)-{'BB_FETCH_CAPTURE_ROOT','BB_FETCH_CAPTURE_GAME_ROOT'}:
-            raise ValueError('unexpected runtime capture environment')
-        env.update(capture)
+        game_kwargs={}
+        if prepared_source is not None or source_view_prepare is not None:game_kwargs['source_view_prepare']=reuse_prepared_source
+        if restart is not None:game_kwargs['restart_binding'] = restart
+        game_report=game(env,**game_kwargs)
+        restart_context=game_report.pop('_restart_context',None)
+        apply_capture(game_report.get('capture_environment',{}))
         # Candidate record requests may have extended this cohort. Reuse the
         # same policy to get the latest validated final exec build identity.
         queue_report=game_report.get('preparation',{})
-        if queue_report.get('budget_deferred')is True and mode in(None,'','auto'):
+        if queue_report.get('budget_deferred')is True and automatic:
             # Its exact pending queue/products remain on disk. Do not start a
             # second unbudgeted whole-library pass after the queue exhausted
             # its preparation window. Runtime retains per-library/key checks
@@ -422,14 +421,10 @@ def _prepared(executable, arguments, env, project, inputs, options, mode,
                 products_retained=True,runtime_source_fallback=True)),flush=True)
         elif 'preparation' in game_report:
             with preparation_phase('local-finalize'):
-                updates, report = local_prepare(mode=mode or 'auto', gpu_root=env['BB_GPU_USER_DIR'],
+                updates, report = local_prepare(mode=mode or 'auto', gpu_root=gpu,
                                                cohort=cohort, engine='arm64', graphics=True,**kw(runtime_profile))
             env.update(updates)
-    after = observe()
-    # Preserve the entire preparation interval's cumulative budget. The builder
-    # owns its continuous severe/burst checks; this boundary does not reset it.
-    if qa_protection and (after['locked'] or after['pressure'] == 4 or after['swap_mib']-before['swap_mib'] > 2048):
-        raise RuntimeError('protection after local Metal preparation')
+    after=checked('after local Metal preparation')
     if report['status'] in ('stopped', 'failed-protection'):
         raise RuntimeError('local Metal preparation stopped ('+str(report.get('stop_kind','protection'))+'): '+str(report.get('error','unspecified stop')))
     # Toolchain absence is a deliberate, visible source fallback supplied by the
@@ -437,23 +432,17 @@ def _prepared(executable, arguments, env, project, inputs, options, mode,
     if report['status'] not in ('record', 'prepared', 'source-fallback'):
         raise RuntimeError('local Metal preparation refused: '+report['status'])
     if restart is not None and restart_context is not None and report['status']=='prepared':
-        from quick_restart_preparation import publish
         def restart_check():
-            sample=observe()
-            if qa_protection and (sample['locked'] or sample['pressure']==4 or sample['swap_mib']-before['swap_mib']>2048):
-                raise RuntimeError('protection during F3 preparation receipt')
+            checked('during F3 preparation receipt')
         try:
-            published=publish(bound=restart, context=restart_context, gpu=env['BB_GPU_USER_DIR'], check=restart_check,
+            published=publish(bound=restart, context=restart_context, gpu=gpu, check=restart_check,
                     local_environment=env,**kw(runtime_profile))
             game_report['restart_schedule_published']=published is True
             game_report['warm_schedule_published']=publish_warm(anchor=anchor,context=restart_context,
-                gpu=env['BB_GPU_USER_DIR'],local_environment=env,check=restart_check,source_revalidate=revalidate_source)
+                gpu=gpu,local_environment=env,check=restart_check,source_revalidate=revalidate_source)
         except (ValueError,OSError,KeyError,TypeError):
             pass # Optional scheduling hint cannot replace a completed original launch.
-    manifest = dict(schema=1, status=report['status'], requested=mode or 'auto',
-                    local=report, initial_local_work=initial_local_work, game_pso=game_report, fixed_helpers=helper_report, cohort=cohort, before=before, after=after,
-                    original_arguments_preserved=True, formal_data_modified=False)
-    return env, manifest
+    return result(report['status'],report,game_report,after,initial_local_work=initial_local_work,fixed_helpers=helper_report)
 
 
 def _timing_identity(runtime_profile,env,report):

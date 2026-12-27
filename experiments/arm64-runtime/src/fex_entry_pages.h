@@ -85,7 +85,13 @@ struct EntryLearner {
  // Capture a bounded unordered working set, never inputs, timestamps or
  // executable bytes. This hit window is calibrated for the Blood Echoes
  // transition. Short sessions leave no partial plan behind.
- static constexpr uint32_t Trigger=53760,Finish=Trigger+3584;
+ static constexpr uint32_t Trigger=53760,Startup=31232;
+ // Start the packed startup read 1024 hits before the busy catalog range.
+ // Keep the original scene-entry plan and its identity independent.
+ const bool startup;
+ explicit EntryLearner(bool early=false):startup(early){}
+ uint32_t Begin()const{return startup?Startup+1024:Trigger;}
+ uint32_t Finish()const{return (startup?Startup:Trigger)+3584;}
  std::mutex mutex;
  std::map<uint32_t,uint32_t> rows;
  size_t retained{},requested{};
@@ -115,15 +121,16 @@ struct EntryLearner {
   memcpy(raw.data(),"BFXHINT3",8);memcpy(raw.data()+8,layout.Identity().data(),32);
   size_t pos=40;
   auto put=[&](uint32_t n){for(int i=0;i<4;++i)raw[pos++]=std::byte(n>>(8*i));};
-  put(Trigger);
+  put(startup?Startup:Trigger);
   for(auto [page,mask]:rows){put(page);put(mask);}
   auto sum=BbCpuCache::Hash(std::span(raw).first(pos));memcpy(raw.data()+pos,sum.data(),32);
   auto checked=EntryPages::Decode(raw,layout);
-  if(files.PublishHint(raw))std::fprintf(stderr,"FEX entry learned pages=%zu retained=%zu\n",rows.size(),checked.retained);
+  if(files.PublishHint(raw,startup))std::fprintf(stderr,"FEX %s learned pages=%zu retained=%zu\n",startup?"startup":"entry",rows.size(),checked.retained);
  }
 };
 class EntryReadAhead {
  EntryPages plan;
+ const char* Label()const{return plan.trigger==EntryLearner::Startup?"startup":"entry";}
  std::atomic<bool> started{},stop{};
  std::thread worker;
  std::mutex mutex;
@@ -155,7 +162,7 @@ class EntryReadAhead {
     Require(size_t(stamp.value.st_size)==part.physical_bytes,"FEX hint size changed");
     do{
      if(stop.load()||expired.load()||std::chrono::steady_clock::now()-start>std::chrono::seconds(2)){
-      std::fprintf(stderr,"FEX entry hints cancelled bytes=%zu\n",total);return;
+      std::fprintf(stderr,"FEX %s hints cancelled bytes=%zu\n",Label(),total);return;
      }
      const size_t position=it-plan.pages.begin();
      const auto page=*it++;
@@ -169,7 +176,7 @@ class EntryReadAhead {
      if(staged)staged->Append(page,plan.masks.at(position),bytes,skip);
     }while(it!=plan.pages.end()&&(*it>>shift)==slot);
    }
-   std::fprintf(stderr,"FEX entry hints complete pages=%zu bytes=%zu ms=%.3f\n",plan.pages.size(),total,
+   std::fprintf(stderr,"FEX %s hints complete pages=%zu bytes=%zu ms=%.3f\n",Label(),plan.pages.size(),total,
                 std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
    if(staged){
     Require(staged->data.size()==plan.retained,"FEX entry window size");
@@ -181,7 +188,7 @@ class EntryReadAhead {
     published=false;
     window.reset();
     lock.unlock();
-    std::fprintf(stderr,"FEX entry window retired retained=%zu served=%zu fallback=%zu\n",
+    std::fprintf(stderr,"FEX %s window retired retained=%zu served=%zu fallback=%zu\n",Label(),
                  plan.retained,staged->served.load(),staged->fallbacks.load());
    }
   }catch(...){std::fprintf(stderr,"FEX entry hints stopped; normal reads retained\n");}
@@ -196,7 +203,7 @@ public:
  std::shared_ptr<const EntryWindow> Snapshot(){
   if(!published.load())return {};
   std::scoped_lock lock{mutex};
-  return window;
+  return expired.load()?nullptr:window;
  }
  static std::unique_ptr<EntryReadAhead> FromEnvironment(const ContainerIndex* index)noexcept{
   const char* dir=std::getenv("BB_FEX_QA_ENTRY_PAGES");
@@ -223,4 +230,32 @@ public:
   catch(...){std::fprintf(stderr,"FEX entry hints unavailable; normal reads retained\n");}
  }
 };
+
+// Two non-overlapping uses of the same optional hint format. Each read still
+// goes through the normal file stamps and selected-unit verification.
+struct EntryPhase {
+ std::unique_ptr<EntryReadAhead> pages;
+ std::unique_ptr<EntryLearner> learner;
+
+ template<class Layout> void Load(OwnedDirectory& files,const Layout& layout,bool startup,bool quick){
+  try{
+   auto file=files.Open(OwnedDirectory::HintName(startup),EntryPages::MaxBytes);
+   auto pin=file.OpenedStamp();
+   auto plan=EntryPages::Decode(file.ReadRange(0,pin.value.st_size,pin),layout);
+   Require(plan.narrow&&plan.trigger==(startup?EntryLearner::Startup:EntryLearner::Trigger),"FEX learned phase");
+   pages=std::make_unique<EntryReadAhead>(std::move(plan));
+  }catch(...){
+   if(!quick)learner=std::make_unique<EntryLearner>(startup);
+  }
+ }
+ template<class Layout> void Observe(uint64_t hits,const fs::path& root,OwnedDirectory& files,const Layout& layout)noexcept{
+  if(pages)pages->Observe(hits,root,layout);
+  else if(learner&&hits==learner->Finish())try{
+   {std::scoped_lock lock{learner->mutex};learner->sealed=true;}
+   learner->Save(files,layout);
+   learner->rows.clear();
+  }catch(...){std::fprintf(stderr,"FEX optional learning skipped\n");}
+ }
+};
+
 }

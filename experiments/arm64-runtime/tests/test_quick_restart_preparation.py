@@ -50,6 +50,11 @@ class Restart(unittest.TestCase):
   self.assertIs(result['artifact_authority'],False);self.assertIs(result['static_registry_rescanned'],False)
   self.assertIn('not-captured',result['dynamic_capture_gap']);self.assertEqual(len(self.calls),1)
   self.assertEqual(self.calls[0]['catalog'],self.generation/'catalog.json');self.assertEqual(self.calls[0]['index'],self.generation/'static-program-index.jsonl')
+ def test_pending_pso_policy_only_follows_valid_same_supervisor_restart(self):
+  self.assertTrue(self.publish(pso_pending=True))
+  self.assertTrue(self.resume()['pso_pending'])
+  self.assertTrue(self.publish())
+  self.assertFalse(self.resume()['pso_pending'])
  def local_env(self):
   root=self.gpu/'local-metal';(root/self.cohort/'requests').mkdir(parents=True,exist_ok=True)
   (root/self.cohort/'artifacts'/('d'*64)).mkdir(parents=True,exist_ok=True)
@@ -231,6 +236,17 @@ class Restart(unittest.TestCase):
    self.assertIsNone(self.resume());self.assertTrue(p.exists())
    if old is None:p.unlink()
    else:p.write_bytes(old)
+ def test_both_f3_readers_require_a_private_single_link_hint(self):
+  import startup_change_journal as journal
+  with patch.object(journal,'query',return_value=dict(author='journal')):
+   self.assertTrue(self.publish(local_environment=self.local_env()))
+  p=quick._path(self.gpu,self.bound())
+  with patch.object(journal,'unchanged',return_value=True):
+   p.chmod(0o644)
+   self.assertIsNone(self.early());self.assertIsNone(self.resume())
+   p.chmod(0o600);(self.root/'other-link').hardlink_to(p)
+   self.assertIsNone(self.early());self.assertIsNone(self.resume())
+  self.assertFalse(self.calls)
  def test_bad_receipt_is_preserved_and_falls_back(self):
   self.assertTrue(self.publish());p=quick._path(self.gpu,self.bound());p.write_bytes(b'not json')
   self.assertIsNone(self.resume());self.assertEqual(p.read_bytes(),b'not json')

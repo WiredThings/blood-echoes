@@ -6,6 +6,7 @@ struct Attempt {
     id state = nil;
     bool handled{};
     bool archive_hit{};
+    std::string prepared_key;
 };
 
 Attempt TryArtifact(PsoCache& cache, void* descriptor, bool compute,
@@ -32,6 +33,13 @@ Attempt TryArtifact(PsoCache& cache, void* descriptor, bool compute,
         return result;
     }
     const auto key = LocalAot::Sha(recipe.data(), recipe.size());
+    // Only the aggregate is namespaced by the vertex workaround. The game
+    // producer publishes immutable recipes beside that directory. Avoid a
+    // redundant file probe for every hit in the resident aggregate.
+    if (!prepare && cache.ArchivePath().parent_path().filename() == "vertex-invariant-v1") {
+        result.prepared_key = key;
+        return result;
+    }
     HostPso::ArtifactOutcome outcome;
     auto raw = cache.CreateArtifactPipeline(descriptor, compute, key, prepare, outcome,
         error, prepare && cache.ArtifactCompilationAllowed());
@@ -66,5 +74,32 @@ Attempt TryArtifact(PsoCache& cache, void* descriptor, bool compute,
         else std::fputs("Metal game PSO candidate preparation failed\n", stderr);
     }
     return result;
+}
+// Prefer the resident aggregate. A strictly verified secondary hit is clean:
+// keep the descriptor for a future full rebuild, but never trigger one here.
+template<class Archive, class Descriptor, class Create, class Add>
+id CreateRuntime(PsoCache& cache, const Attempt& attempt, Archive& impl, bool loaded,
+                 Descriptor* descriptor, Create create, Add add, bool& hit, std::string& error) {
+    const auto probe = [&]() -> id {
+        if (attempt.prepared_key.empty()) return nil;
+        try {
+            HostPso::ArtifactOutcome outcome{};
+            std::string local_error;
+            descriptor.binaryArchives = @[];
+            const auto root = cache.ArchivePath().parent_path().parent_path();
+            id state = PsoArtifactCreate(impl.mtl_device, descriptor, root,
+                cache.PreparationIdentity(), attempt.prepared_key, false, false, false,
+                outcome, local_error, create, add);
+            if (state && outcome.state == HostPso::ArtifactState::Hit) {
+                std::printf("Metal game PSO prepared hit: key=%s aggregate_live=%u\n",
+                            attempt.prepared_key.c_str(), unsigned(impl.archive != nil));
+                return state;
+            }
+        } catch (...) {
+            // Corrupt or unavailable optional cache. Use the original factory.
+        }
+        return nil;
+    };
+    return CreateWithArchive(impl, loaded, descriptor, create, add, hit, error, true, nullptr, probe);
 }
 } // namespace GamePso
