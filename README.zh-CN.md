@@ -8,7 +8,7 @@
 
 **0.2.64 要求 Apple Silicon 和 macOS 27 或更新版本。** FEX 默认在本机翻译游戏代码，启动器、CPU 宿主和独立 Metal 渲染器均以 ARM64 运行，无需 Rosetta。macOS 26 用户请保留 [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) 和原来的 Rosetta 环境。
 
-请自行准备已解密并合并 **1.09** 更新的游戏目录。安装包内含 Python 和运行库。请在 Xcode 中安装 Metal Toolchain，供本机编译 Metal 库。可选的 bbcpu 后端还需要 Xcode 编译器和 SDK。建议先使用 FEX。
+请自行准备已解密并合并 **1.09** 更新的游戏目录。安装包内含 Python 和运行库。请在 Xcode 中安装 Metal Toolchain，供本机编译 Metal 库。安装包中的可选 bbcpu 后端要求完整 Xcode 位于 `/Applications/Xcode.app`。建议先使用 FEX。
 
 1. 从 [Latest Release](https://github.com/WiredThings/blood-echoes/releases/latest)
    下载 **macOS.zip** 安装包。

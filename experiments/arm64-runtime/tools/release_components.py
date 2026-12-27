@@ -78,8 +78,11 @@ def add_cpu(c, engine, native, scratch, search):
     def xcrun(*args):
         return subprocess.check_output(['/usr/bin/xcrun', *args], text=True).strip()
     compiler = Path(xcrun('--find', 'clang'))
+    # Xcode exposes a version-specific symlink that may disappear on update.
+    # Record the SDK directory itself, as the CPU producer does when compiling.
+    sdk = Path(xcrun('--sdk', 'macosx', '--show-sdk-path')).resolve(strict=True)
     toolchain = dict(compiler=str(compiler), linker=xcrun('--find', 'ld'),
-                     sdk=xcrun('--sdk', 'macosx', '--show-sdk-path'),
+                     sdk=str(sdk),
                      dependency_roots=[str(compiler.parents[2])])
     assemble_kit(engine, repository=c['repo'], build=build, game=game,
                  toolchain=toolchain, search_dirs=search, scratch=scratch, native=native)

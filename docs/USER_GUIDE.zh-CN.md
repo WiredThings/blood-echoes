@@ -6,7 +6,7 @@
 
 **0.2.64 要求 Apple Silicon 和 macOS 27 或更新版本。** FEX 默认在本机翻译游戏代码，启动器、CPU 宿主和独立 Metal 渲染器均以 ARM64 运行，无需 Rosetta。macOS 26 用户请保留 [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) 和原来的 Rosetta 环境。
 
-请自行准备已解密并合并 **1.09** 更新的游戏目录。安装包内含 Python 和运行库。请在 Xcode 中安装 Metal Toolchain，供本机编译 Metal 库。可选的 bbcpu 后端还需要 Xcode 编译器和 SDK。建议先使用 FEX。
+请自行准备已解密并合并 **1.09** 更新的游戏目录。安装包内含 Python 和运行库。请在 Xcode 中安装 Metal Toolchain，供本机编译 Metal 库。安装包中的可选 bbcpu 后端要求完整 Xcode 位于 `/Applications/Xcode.app`。建议先使用 FEX。
 
 下载 macOS ZIP 并核验校验和，解压后将应用移入“应用程序”。应用使用本机临时签名，未经 Apple 公证。升级前请备份存档。
 
@@ -273,4 +273,4 @@ App 版本、Mac／内存、macOS、后端、输出与场景渲染尺寸／预�
 更名说明：Blood Echoes 原名 Bloodborne Optimized。应用名和仓库名已更新，
 Bundle ID、偏好设置域及原有存档／数据路径保持不变，无需迁移。
 
-“关于”窗口的版本括号显示对应源码的 Git 短提交号；系统内部的数字构建号单独保留。GitHub 下载请选择 Latest，历史包保留为 Pre-release。
+“关于”窗口的版本括号显示对应源码的 Git 短提交号；系统内部的数字构建号单独保留。GitHub 下载请选择与系统版本匹配的 Release。

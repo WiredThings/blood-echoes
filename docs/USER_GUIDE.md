@@ -6,7 +6,7 @@
 
 **0.2.64 requires Apple Silicon and macOS 27 or later.** The default FEX runtime translates game code on your Mac. The launcher, CPU host and separate Metal renderer run as ARM64 processes without Rosetta. For macOS 26, keep [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) and its Rosetta setup.
 
-Provide your own decrypted game folder with update **1.09** merged. The ZIP includes Python and the runtime libraries. Install the Metal Toolchain in Xcode for local Metal compilation. The optional bbcpu backend also needs the Xcode compiler and SDK. Start with FEX.
+Provide your own decrypted game folder with update **1.09** merged. The ZIP includes Python and the runtime libraries. Install the Metal Toolchain in Xcode for local Metal compilation. The optional bbcpu backend in the ZIP expects a full Xcode installation at `/Applications/Xcode.app`. Start with FEX.
 
 Download the macOS ZIP, verify its checksum, then move the extracted app to Applications. The build is ad-hoc signed without Apple notarization. Back up saves before updating.
 

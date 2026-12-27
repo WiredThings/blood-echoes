@@ -8,7 +8,7 @@ Blood Echoes runs your own copy of Bloodborne on Apple Silicon. This community f
 
 **0.2.64 requires Apple Silicon and macOS 27 or later.** The default FEX runtime translates game code on your Mac. The launcher, CPU host and separate Metal renderer run as ARM64 processes without Rosetta. For macOS 26, keep [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) and its Rosetta setup.
 
-Provide your own decrypted game folder with update **1.09** merged. The ZIP includes Python and the runtime libraries. Install the Metal Toolchain in Xcode for local Metal compilation. The optional bbcpu backend also needs the Xcode compiler and SDK. Start with FEX.
+Provide your own decrypted game folder with update **1.09** merged. The ZIP includes Python and the runtime libraries. Install the Metal Toolchain in Xcode for local Metal compilation. The optional bbcpu backend in the ZIP expects a full Xcode installation at `/Applications/Xcode.app`. Start with FEX.
 
 1. Download the **macOS.zip** installation package from [Latest Release](https://github.com/WiredThings/blood-echoes/releases/latest).
 2. Extract it and move **Blood Echoes.app** into Applications. Quit the old app before replacing it.

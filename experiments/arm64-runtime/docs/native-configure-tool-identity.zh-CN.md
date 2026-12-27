@@ -16,7 +16,7 @@
 
 `tests/test_native_build_configuration.py` 的 14 项 plan/mock 控制通过：7 项原 source/arm64/preparation/artifact/runtime/output/显式配置门，加 7 项新控制覆盖 canonical symlink 选择、缺少/空/相对工具、缺文件/目录/不可执行文件、错误 generator、计划后工具内容变化、symlink 目标变化，以及 mock generation 期间变化。新 mock 只替代 subprocess.run，不运行实际工具；本轮未执行另 3 项生成器 subprocess 测试。
 
-成功结果：`/private/var/folders/gc/42dvg5q93_z0zz0rfgjx0h0w0000gn/T/native-build-author-controls-r60xjyz2/tool-path-contract-result.json`。
+结果文件 `tool-path-contract-result.json` 由测试在临时目录生成。
 
 最初作者输出放在 D/evidence，触发原“构建输出不可位于 source 内”门；随后仅把作者临时输出改到 canonical 系统临时目录，未放宽原门。该首次失败结果保留在 `D/evidence/native-build-author-controls-1793037545774849000/tool-path-contract-result.json`。
 
