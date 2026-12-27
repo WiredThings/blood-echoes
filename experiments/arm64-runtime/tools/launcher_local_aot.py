@@ -777,7 +777,7 @@ def _idle_run(stage,env,check,save):
                 if name=='fex_retention' and (result['fex']['status']!='ready' or result['fex'].get('batches')):continue
                 check();require_no_games()
                 try:
-                    result[name]=action(profile,report,check)
+                    result[name]=action(profile,report,check,**(dict(environment=env) if name=='metal_retention' else {}))
                 except Exception as exc:
                     result[name]=dict(status='deferred',error=type(exc).__name__)
         save(result)

@@ -9,6 +9,11 @@ MAX_ROWS=100000
 MAX_INDEX_BYTES=64*1024*1024
 APPLICATION_ID=0x42455750
 
+class InventoryLimit(ValueError):
+    def __init__(self,reason,actual,limit,unit='bytes'):
+        super().__init__(reason)
+        self.detail=dict(reason=reason,actual=actual,limit=limit,unit=unit)
+
 def root(context):
     generation=directory(context['generation'])
     parent=directory(generation.parent)
@@ -38,16 +43,20 @@ class Writer:
         except BaseException:self.close();raise
     def add(self,path,row):
         self.count+=1
-        if self.count>MAX_ROWS:raise ValueError('warm product count budget')
+        if self.count>MAX_ROWS:raise InventoryLimit('warm product count budget',self.count,MAX_ROWS,'rows')
         raw=json.dumps(row,separators=(',',':'),allow_nan=False)
         if not Path(path).is_absolute()or len(os.fsencode(path))>16384 or len(raw)>65536:raise ValueError('bounded warm index row')
         self.connection.execute('INSERT INTO records VALUES(?,?)',(path,raw))
         if self.count%256==0:
             self.check();self.connection.commit()
-            if self.path.stat().st_size>MAX_INDEX_BYTES:raise ValueError('warm index byte budget')
+            self.check_size()
+    def check_size(self):
+        size=self.path.stat().st_size
+        if size>MAX_INDEX_BYTES:raise InventoryLimit('warm index byte budget',size,MAX_INDEX_BYTES)
     def finish(self):
         self.connection.commit();self.connection.close();self.connection=None
         with self.path.open('rb')as stream:os.fsync(stream.fileno())
+        self.check_size()
         pin=plain(self.path,MAX_INDEX_BYTES);digest,size=file_sha(self.path,self.check)
         if plain(self.path,MAX_INDEX_BYTES)!=pin:raise ValueError('warm index changed while registering')
         final=self.root/(digest+'.sqlite')

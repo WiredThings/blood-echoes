@@ -11,6 +11,60 @@ import test_warm_preparation as fixture
 class LargeInventory(unittest.TestCase):
  def setUp(self):
   self.f=fixture.Warm();self.f.setUp();self.addCleanup(self.f.doCleanups)
+ def test_native_selection_applies_to_inventory_events_and_recovery(self):
+  f=self.f
+  host=(b'123:GPU',b'OS')
+  env=dict(f.local,BB_MTL_ARCHIVE_COMPATIBILITY_ID=f.f.cohort)
+  names=quick.native_namespaces(env,env,host)
+  metal=f.cache/'CUSA03173/metal'
+  old=metal/('native-pipeline-artifacts-v1-'+'d'*64)
+  active=metal/names[0]
+  secondary=metal/'vertex-invariant-v1'/names[0]
+  outputs=[old,active,secondary,metal/names[1],metal/(old.name+'-unknown')]
+  for p in outputs:
+   p.mkdir(parents=True)
+   (p/'item').write_bytes(b'pipeline')
+  def measure():
+   return quick._warm_products(f.f.gpu,quick.warm_binding(f.bound),f.f.context,f.local,env)
+  with patch.object(quick,'_metal_host',return_value=host):
+   scope=measure()
+   self.assertEqual(scope['native_namespaces'],list(names))
+   desc=quick._inventory(scope,f.f.context,lambda:None)
+   paths=quick._recovery_paths([f.cache],[],lambda:None,dict(history_recovery_scan_bytes=0),scope)
+   for p in outputs:
+    self.assertEqual(str(p/'item')in desc,p!=old)
+    self.assertEqual(p/'item' in paths,p!=old)
+   products=dict(scope=scope,files=desc,journal=dict(schema=1,pins={'root':[1,0,0,0,0,0,'/']},events=[]))
+   for p in (old,active,secondary):
+    (p/'item').write_bytes(b'changed')
+    event=dict(schema=1,unchanged=False,events=[[1,1,0,str(p/'item').lstrip('/')]])
+    with patch.object(journal,'query',return_value=event),patch.object(journal,'unchanged',return_value=True):
+     self.assertEqual(bool(quick._products_current(products,f.f.context,lambda:None)),p==old)
+   env['BB_MTL_COPY_PAIR']='1'
+   self.assertNotIn('native_namespaces',measure())
+  with patch.object(quick,'_metal_host',side_effect=ValueError):
+   self.assertNotIn('native_namespaces',measure())
+
+ def test_publication_diagnostics_bound_actual_values_without_paths(self):
+  import json
+  f=self.f
+  with patch('builtins.print') as output,patch.object(quick,'WARM_MAX_BYTES',1),patch.object(quick,'_context',return_value={}):
+   self.assertFalse(f.publish())
+   line=output.call_args.args[0]
+   self.assertNotIn(str(f.f.gpu),line)
+   row=json.loads(line.split(': ',1)[1])
+   self.assertEqual((row['reason'],row['limit'],row['unit']),('warm receipt byte budget',1,'bytes'))
+   self.assertGreater(row['actual'],1)
+  for key,unit in [('MAX_ROWS','rows'),('MAX_INDEX_BYTES','bytes')]:
+   writer=inventory.Writer(f.f.context,lambda:None)
+   try:
+    with patch.object(inventory,key,1),self.assertRaises(inventory.InventoryLimit)as caught:
+     for p in ('one','two'):writer.add(str(f.cache/p),['file'])
+     writer.finish()
+    self.assertEqual(caught.exception.detail['unit'],unit)
+    self.assertGreater(caught.exception.detail['actual'],1)
+   finally:writer.close()
+
  def disk(self):
   f=self.f;scope=quick._warm_products(f.f.gpu,quick.warm_binding(f.bound),f.f.context,f.local)
   writer=inventory.Writer(f.f.context,lambda:None)

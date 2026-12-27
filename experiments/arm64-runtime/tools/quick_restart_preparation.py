@@ -87,6 +87,9 @@ REVIEWED_JOURNAL_SCHEDULE_ALIASES={
 # Pure reader dispatch: the SAME complete index validation runs before any row
 # is used; an unchanged product history no longer consumes inventory rows.
 REVIEWED_INVENTORY_SCHEDULE_ALIASES={
+    # Same format and limits. Report the actual size on publication failure.
+    '8d79af7cab758b62f956a7d7a0c1911668a8d02f084a0c7cb5e953ee4f367ed5':
+    '0aa910c99dd7632aa425009c50132af7f95ff6541f2aa90a1bb755e3d0b174c2',
     # Private damaged-index retention/republication only; reader/schema same.
     '6ce0d619b24829154dd5d48845f23a03c6dd4822f1a2bba24f8ee9d43d58f56b':
     '0aa910c99dd7632aa425009c50132af7f95ff6541f2aa90a1bb755e3d0b174c2',
@@ -1019,7 +1022,58 @@ def warm_anchor(bound):
         return dict(binding=stable,scope=scope,journal=token)if token is not None else None
     except(ValueError,OSError,KeyError,TypeError):return None
 
-def _warm_products(gpu,bound,context,local):
+# Keep in sync with PsoCache and mtl_warm_archive_identity.h. Only the
+# renderer's default device and the current launch options may narrow a walk.
+_NATIVE_PREFIX='native-pipeline-artifacts-v1-'
+_NATIVE_KEYS=('BB_MTL_STRICT_FLOAT','BB_MTL_RELAXED_MATH','BB_MTL_VERTEX_MATH',
+              'BB_MTL_FRAGMENT_UNIFORMS','BB_MTL_COPY_PAIR','BB_GS_DEBUG')
+
+def _metal_host():
+    import ctypes as c
+    metal=c.CDLL('/System/Library/Frameworks/Metal.framework/Metal')
+    objc=c.CDLL('/usr/lib/libobjc.A.dylib')
+    objc.sel_registerName.restype=metal.MTLCreateSystemDefaultDevice.restype=c.c_void_p
+    def send(obj,key,kind=c.c_void_p):
+        if not obj:raise ValueError('Metal device unavailable')
+        return c.CFUNCTYPE(kind,c.c_void_p,c.c_void_p)(('objc_msgSend',objc))(obj,objc.sel_registerName(key))
+    build=c.create_string_buffer(256)
+    if c.CDLL(None).sysctlbyname(b'kern.osversion',build,c.byref(c.c_size_t(256)),None,0) or not build.value:
+        raise ValueError('OS build unavailable')
+    device=metal.MTLCreateSystemDefaultDevice()
+    try:
+        identifier=send(device,b'registryID',c.c_uint64)
+        name=send(send(device,b'name'),b'UTF8String',c.c_char_p)
+        if not name:raise ValueError('Metal device name unavailable')
+        return str(identifier).encode()+b':'+name,build.value
+    finally:
+        if device:send(device,b'release',None)
+
+def native_namespaces(local,environment,host):
+    cohort=local['BB_MTL_LOCAL_AOT_COHORT']
+    build=local.get('BB_MTL_LOCAL_AOT_BUILD_ID','')
+    if not HEX64.fullmatch(cohort)or not HEX64.fullmatch(build):return ()
+    relaxed=(not environment.get(_NATIVE_KEYS[0],'').startswith('1')
+             and environment.get(_NATIVE_KEYS[1],'').startswith('1'))
+    options=('relaxed' if relaxed else 'safe')+''.join(';'+key+'='+environment.get(key,'<unset>') for key in _NATIVE_KEYS)
+    def namespace(mode):
+        fields=(b'bb-metal-startup-archive-v3',cohort.encode(),*host,os.fsencode(mode))
+        return _NATIVE_PREFIX+hashlib.sha256(b''.join(str(len(f)).encode()+b':'+f for f in fields)).hexdigest()
+    return (namespace(options+';local-metallib-build='+build),namespace(options))
+
+def _other_native(path,scope):
+    names=scope.get('native_namespaces')
+    if not names or _NATIVE_PREFIX not in str(path):return False
+    for root in scope['optional']:
+        metal=Path(root)/'CUSA03173/metal'
+        if not path.is_relative_to(metal):continue
+        parts=path.relative_to(metal).parts
+        if parts[:1]==('vertex-invariant-v1',):parts=parts[1:]
+        return bool(parts and parts[0].startswith(_NATIVE_PREFIX) and parts[0] not in names
+                    and HEX64.fullmatch(parts[0][len(_NATIVE_PREFIX):]))
+    return False
+
+
+def _warm_products(gpu,bound,context,local,environment=None):
     selected=local_selection(local,gpu,bound['value']['cohort'])
     if selected is None:raise ValueError('warm local selection')
     roots=list(selected[1])+[directory(context['generation']),directory(context['game_root'])]
@@ -1033,7 +1087,15 @@ def _warm_products(gpu,bound,context,local):
     for path in (Path(gpu)/'cache',):
         exists=os.path.lexists(path);optional[str(path)]=exists
         if exists:roots.append(directory(path))
-    return dict(roots=sorted({str(p)for p in roots}),optional=optional)
+    scope=dict(roots=sorted({str(p)for p in roots}),optional=optional)
+    if environment and environment.get('BB_MTL_ARCHIVE_COMPATIBILITY_ID')==bound['value']['cohort']:
+        try:
+            names=native_namespaces(selected[0],environment,_metal_host())
+            metal=Path(gpu)/'cache/CUSA03173/metal'
+            if names and any((parent/names[0]).is_dir()for parent in (metal,metal/'vertex-invariant-v1')):
+                scope['native_namespaces']=list(names)
+        except (OSError,ValueError,AttributeError):pass # Unknown device retains full verification.
+    return scope
 
 def _optional_current(scope):
     return all(os.path.lexists(p)is exists for p,exists in scope['optional'].items())
@@ -1335,7 +1397,7 @@ def _inventory(scope,context,check):
     files named by continuous journal events are re-read next time; never stat
     or hash every product on an ordinary hit. Source snapshot events stay strict.
     """
-    from warm_product_inventory import Writer
+    from warm_product_inventory import Writer,InventoryLimit
     immutable={context['generation'],context['game_root']};rows={};total=0;next_check=0;writer=None;temporary_free=True
     try:
         for name in scope['roots']:
@@ -1363,8 +1425,10 @@ def _inventory(scope,context,check):
                             # Charge only bytes actually hashed. The renderer's mutable
                             # main archives above are metadata-only, unlike recipe archives.
                             total+=s.st_size
-                            if total>1024*1024*1024:raise ValueError('warm product byte budget')
+                            if total>1024**3:raise InventoryLimit('warm product byte budget',total,1024**3)
                             row=['file',*file_sha(p),s.st_mode,s.st_uid,s.st_gid]
+                    elif stat.S_ISREG(s.st_mode) and s.st_size>256*1024**2:
+                        raise InventoryLimit('warm product file budget',s.st_size,256*1024**2)
                     else:raise ValueError('nonplain warm product')
                     if writer is None and len(rows)>=256:
                         writer=Writer(context,check)
@@ -1374,6 +1438,7 @@ def _inventory(scope,context,check):
                     else:writer.add(str(p),row)
                 # Do not let os.walk silently skip linked directories.
                 for n in dirs:directory(Path(parent)/n)
+                dirs[:]=[n for n in dirs if not _other_native(Path(parent)/n,scope)]
         check();return _PublishedInventory(writer.finish()if writer is not None else rows,temporary_free,_TEMPORARY_AUTHORITY)
     except sqlite3.DatabaseError as error:
         raise ValueError('invalid warm product inventory')from error
@@ -1571,6 +1636,7 @@ def _products_current(products,context,check,diagnostic=None,snapshot_history=No
                     inventory_verified_bytes=descriptor['bytes']if full_checks and inventory.reader is not None else 0)
 
 def _native_output_role(path,scope):
+    if _other_native(path,scope):return False
     return (re.fullmatch(r'(?:[0-9a-f]{64}\.json|[0-9a-f]{64}-[0-9a-f]{64}-[0-9]+-[0-9]+\.binaryarchive)',path.name) is not None
         and re.fullmatch('native-pipeline-artifacts-v1-[0-9a-f]{64}',path.parent.name) is not None
         and any(Path(p).name=='cache' and path.is_relative_to(p) and path.relative_to(p).parts[:-2] in
@@ -1804,7 +1870,7 @@ def _pin_recovery_file(paths,path,s):
                       s.st_mtime_ns,s.st_ctime_ns,s.st_nlink,s.st_size)
 
 
-def _recovery_paths(roots,registered,check,work):
+def _recovery_paths(roots,registered,check,work,scope=None):
     """Compare the actual mutable namespace with the authenticated prior one."""
     from warm_product_inventory import MAX_ROWS
     paths=_RecoveryPaths()
@@ -1819,6 +1885,8 @@ def _recovery_paths(roots,registered,check,work):
         if stat.S_ISDIR(s.st_mode):
             with os.scandir(path)as entries:
                 for entry in entries:
+                    if (scope and entry.name.startswith(_NATIVE_PREFIX) and entry.is_dir(follow_symlinks=False)
+                            and _other_native(Path(entry.path),scope)):continue
                     pending.append(Path(entry.path))
                     if len(paths)+len(pending)>=MAX_ROWS:raise ValueError('warm recovery row budget')
         else:
@@ -1914,7 +1982,7 @@ def _products_current_rows(products,context,check,diagnostic=None,snapshot_histo
         if recovery_pass.seconds is not None and len(base_rows)>=RECOVERY_INDEX_MIN_ROWS:
             indexed=recovery_pass.indexed({**base_rows,**runtime_metadata,**key_additions,**additions},prior,periodic_check)
         if indexed is None:
-            paths=_recovery_paths(roots,chain(base_rows,additions,key_additions,runtime_metadata),check,recovery_work)
+            paths=_recovery_paths(roots,chain(base_rows,additions,key_additions,runtime_metadata),check,recovery_work,scope)
         else:
             recovery_pass.carry_anchor=True
             recovery_work.update(history_recovery_scan_paths=0,history_recovery_compare_paths=0)
@@ -1934,7 +2002,7 @@ def _products_current_rows(products,context,check,diagnostic=None,snapshot_histo
         # interval. Other product bytes retain their original checks below.
         if snapshot_proved and(path==view or path.is_relative_to(view)):continue
         periodic_check()
-        if _foreign_host_capture(path,scope):continue
+        if _other_native(path,scope) or _foreign_host_capture(path,scope):continue
         # ArtifactReplace's progress temporary is never a published input.
         if (re.fullmatch(r'progress\.json\.tmp-[0-9]+-[0-9]+',path.name)
             and _runtime_progress_output(path.with_name('progress.json'),scope)
@@ -2064,38 +2132,52 @@ def _products_current_rows(products,context,check,diagnostic=None,snapshot_histo
 
 def publish_warm(*,anchor,context,gpu,local_environment,check=lambda:None,source_revalidate=None):
     """Persist completed scheduling, without granting artifact import rights."""
+    from warm_product_inventory import InventoryLimit
+    stage='source'
+    def failed(reason,**detail):
+        print('Metal warm schedule: '+json.dumps(dict(status='not-published',stage=stage,reason=reason,**detail)),flush=True)
+        return False
     try:
-        if anchor is None:return False
+        if anchor is None:return failed('no-anchor')
         bound=anchor['binding'];scope=source_scope(bound)
         from startup_change_journal import query,unchanged
         snapshot_history=None
         if scope!=anchor['scope']or not unchanged(anchor['journal'],scope['roots']):
-            if source_revalidate is None:return False
+            if source_revalidate is None:return failed('source-changed')
             recovery=source_revalidate(context)
-            if recovery is None:return False
+            if recovery is None:return failed('source-revalidation')
             anchor=recovery['source'];snapshot_history=recovery['snapshot']
-            if anchor['binding']!=bound or anchor['scope']!=scope or not _optional_current(scope)or not unchanged(anchor['journal'],scope['roots']):return False
-            if snapshot_history is None or context['game_root']not in snapshot_history['roots']or not unchanged(snapshot_history['journal'],snapshot_history['roots']):return False
+            if anchor['binding']!=bound or anchor['scope']!=scope or not _optional_current(scope)or not unchanged(anchor['journal'],scope['roots']):return failed('source-history')
+            if snapshot_history is None or context['game_root']not in snapshot_history['roots']or not unchanged(snapshot_history['journal'],snapshot_history['roots']):return failed('snapshot-history')
+        stage='context'
         static_inputs=_context(context,gpu,check)
         selected=local_selection(local_environment,gpu,bound['value']['cohort'])
-        if selected is None:return False
-        products=_warm_products(gpu,bound,context,selected[0]);token=query(products['roots']);check()
-        if token is None:return False
+        if selected is None:return failed('local-selection')
+        stage='scope'
+        products=_warm_products(gpu,bound,context,selected[0],local_environment);token=query(products['roots']);check()
+        if token is None:return failed('product-journal')
+        stage='inventory'
         files=_inventory(products,context,check)
-        if not unchanged(token,products['roots']):return False
+        if not unchanged(token,products['roots']):return failed('products-changed')
         product_record=dict(scope=products,journal=token,files=files)
         if type(files)is _PublishedInventory and files.temporary_free:
             product_record['temporary_names']=_temporary_inventory_claim(files,products,context)
         payload=dict(schema=1,kind='unchanged-preparation-schedule',binding=bound,context=context,
             source=anchor,products=product_record,local=selected[0],artifact_authority=False)
-        if len(json.dumps(payload,sort_keys=True,separators=(',',':')).encode())>WARM_MAX_BYTES:return False
-        if source_scope(bound)!=scope or not unchanged(anchor['journal'],scope['roots']):return False
-        if snapshot_history is not None and not unchanged(snapshot_history['journal'],snapshot_history['roots']):return False
-        if getattr(static_inputs,'_static_context_proof',None)is not None:_static_fence(static_inputs,context,gpu,check)
+        stage='receipt'
         payload_digest=digest(payload)
-        write_json(_warm_path(gpu,bound),dict(body=payload,sha256=payload_digest))
+        document=dict(body=payload,sha256=payload_digest)
+        size=len(json.dumps(document,sort_keys=True,separators=(',',':')).encode())+1
+        if size>WARM_MAX_BYTES:raise InventoryLimit('warm receipt byte budget',size,WARM_MAX_BYTES)
+        if source_scope(bound)!=scope or not unchanged(anchor['journal'],scope['roots']):return failed('source-fence')
+        if snapshot_history is not None and not unchanged(snapshot_history['journal'],snapshot_history['roots']):return failed('snapshot-fence')
+        if getattr(static_inputs,'_static_context_proof',None)is not None:_static_fence(static_inputs,context,gpu,check)
+        stage='write'
+        write_json(_warm_path(gpu,bound),document)
         remember_compatible(gpu,payload,payload_digest);return True
-    except(ValueError,OSError,KeyError,TypeError):return False
+    except InventoryLimit as error:return failed(**error.detail)
+    except(ValueError,OSError,KeyError,TypeError)as error:
+        return failed(type(error).__name__,errno=getattr(error,'errno',None))
 
 def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registered_local,diagnostic=None,source_revalidate=None,source_prepare=None,prepare_library_delta=None,allow_pso_delta=False,recovery_seconds=None,recovery_local=None,foreground=False,publish_restart=None):
     """Cross-session scheduling reuse; never restore quickload, mode or tokens."""
@@ -2145,7 +2227,7 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
         if source['binding']!=stable:return None
         at('local-selection');selected=local_selection(saved['local'],gpu,stable['value']['cohort'])
         if selected is None or saved['local']!=selected[0]:return None
-        at('product-scope');products=_warm_products(gpu,stable,saved['context'],selected[0])
+        at('product-scope');products=_warm_products(gpu,stable,saved['context'],selected[0],environment)
         if products!=saved['products']['scope']or not _optional_current(products):return None
         from startup_change_journal import query,unchanged
         at('source-history')

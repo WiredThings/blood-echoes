@@ -55,6 +55,45 @@ class Retention(unittest.TestCase):
     def collect(self, check=lambda: None):
         return gc.reclaim(self.profile, self.report, check)
 
+    def test_native_eviction_uses_only_retired_build_and_bounded_outputs(self):
+        from unittest.mock import patch
+        host = (b'123:GPU', b'OS')
+        dirs = {}
+        for receipt in self.auto.glob('warm-prepared-*.json'):
+            doc = json.loads(receipt.read_bytes())
+            selection = doc['body']['local']
+            selection['BB_MTL_LOCAL_AOT_BUILD_ID'] = self.build
+            doc['sha256'] = digest(doc['body'])
+            stamp = receipt.stat().st_mtime_ns
+            receipt.write_text(json.dumps(doc))
+            os.utime(receipt, ns=(stamp,stamp))
+            name = gc.native_namespaces(selection, {}, host)[0]
+            folder = self.gpu/'cache/CUSA03173/metal/vertex-invariant-v1'/name
+            folder.mkdir(parents=True)
+            (folder/'startup-entry.json').write_text(json.dumps(dict(schema=1, preparation=name[-64:], key='a'*64)))
+            (folder/('a'*64+'-'+'b'*64+'-1-1.binaryarchive')).write_bytes(b'archive')
+            dirs[selection['BB_MTL_LOCAL_AOT_COHORT'][0]] = folder
+        old = dirs['a']
+        def cycle(check=lambda:None):
+            with patch.object(gc,'_metal_host',return_value=host):
+                return gc.reclaim(self.profile,self.report,check,environment={})
+        unknown = old/'other'
+        unknown.touch()
+        with self.assertRaises(ValueError):cycle()
+        unknown.unlink()
+        link = old/('a'*64+'.json')
+        link.symlink_to(dirs['b']/'startup-entry.json')
+        with self.assertRaises(ValueError):cycle()
+        link.unlink()
+        def cancel():
+            if len(list(old.iterdir())) == 1:raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):cycle(cancel)
+        self.assertTrue((old/'startup-entry.json').exists())
+        self.assertEqual(cycle()['kind'],'native-pipeline')
+        self.assertFalse(old.exists())
+        self.assertTrue(all(len(list(dirs[k].iterdir()))==2 for k in ('b','c')))
+        self.assertTrue(self.old.is_dir())
+
     def test_only_rebuildable_old_outputs(self):
         sibling = self.add('e','2',0)
         unknown = self.gpu/'local-metal'/('d'*64)

@@ -8,7 +8,7 @@ import stat
 
 from launcher_game_catalog import write_json
 from metal_library_protocol import canonical, digest, read_json
-from quick_restart_preparation import HEX64, WARM_MAX_BYTES, _private_hint, _warm_path
+from quick_restart_preparation import HEX64, WARM_MAX_BYTES, _private_hint, _warm_path, _metal_host, native_namespaces
 
 _COMPONENT = 'GAME-PSO-COMPONENT.json'
 _ARTIFACT = re.compile(r'build\.json|[0-9a-f]{64}\.(?:metallib|json|adoption\.json)')
@@ -23,7 +23,7 @@ def _owned(path, folder=True):
     return s
 
 
-def _generations(gpu, check):
+def _generations(gpu, check, builds=None):
     """Only previous complete publications can nominate a cohort for eviction."""
     auto = gpu/'automatic-game-inputs'
     _owned(auto)
@@ -43,6 +43,8 @@ def _generations(gpu, check):
                 or not HEX64.fullmatch(family) or not HEX64.fullmatch(cohort)
                 or body['local']['BB_MTL_LOCAL_AOT_COHORT'] != cohort):
             raise ValueError('unrecognized GPU schedule')
+        if builds is not None:
+            builds.setdefault(cohort, []).append(body['local'])
         rows.append((stamp, family, cohort))
     return sorted(rows, reverse=True)
 
@@ -66,6 +68,8 @@ def _outputs(folder, pattern, check):
                     raise ValueError('unrecognized Metal output')
                 entries[entry.name] = _owned(folder/entry.name, False)
         marker = 'build.json' if pattern is _ARTIFACT else 'sources.json'
+        if pattern is _NATIVE:
+            marker = 'startup-entry.json' if 'startup-entry.json' in entries else 'progress.json'
         if entries and marker not in entries:
             raise ValueError('incomplete Metal generation')
         yield (folder, fd, entries, marker) if entries else None
@@ -134,7 +138,37 @@ def _recent(profile, name, active, rows, check):
     return recent
 
 
-def reclaim(profile, report, check):
+_NATIVE = re.compile(r'(?:startup-entry|progress|[0-9a-f]{64})\.json|'
+                     r'[0-9a-f]{64}-[0-9a-f]{64}-[0-9]+-[0-9]+\.binaryarchive')
+
+
+def _evict_native(gpu, local, environment, host, check):
+    # Recompute names locally. No path or namespace from a saved scope can
+    # nominate a directory for deletion. Retain the marker across cancellation.
+    names = native_namespaces(local, environment, host)
+    if not names:
+        return 0
+    metal = gpu/'cache/CUSA03173/metal'
+    for parent in (metal, metal/'vertex-invariant-v1'):
+        if not os.path.lexists(parent):
+            continue
+        for path in (gpu/'cache', metal.parent, metal, parent):
+            _owned(path)
+        for name in names:
+            with _outputs(parent/name, _NATIVE, check) as outputs:
+                if not outputs:
+                    continue
+                folder, _, entries, marker = outputs
+                if entries[marker].st_size > 4096:
+                    raise ValueError('oversized native marker')
+                proof = read_json(folder/marker)
+                if proof['schema'] != 1 or proof['preparation'] != name[-64:]:
+                    raise ValueError('invalid native preparation identity')
+                return _discard(outputs, check)
+    return 0
+
+
+def reclaim(profile, report, check, *, environment=None):
     """Called under the idle lock. One obsolete build per cancellable cycle."""
     if (report.get('status') != 'prepared'
             or report.get('game_pso', {}).get('status') != 'unchanged-preparation-schedule-reused'
@@ -147,13 +181,24 @@ def reclaim(profile, report, check):
     local = gpu/'local-metal'
     _owned(local)
     current = report['cohort']
-    rows = _generations(gpu, check)
+    builds = {}
+    rows = _generations(gpu, check, builds)
     families = {family for _, family, cohort in rows if cohort == current}
     if len(families) != 1:
         return dict(status='ambiguous-generation')
     active = families.pop()
     recent = _recent(profile, 'metal', active, rows, check)
     protected = {cohort for _, family, cohort in rows if family in recent}
+    if environment is not None and os.path.lexists(gpu/'cache'):
+        host = _metal_host()
+        for cohort in dict.fromkeys(row[2] for row in reversed(rows)):
+            if cohort in protected:
+                continue
+            for selection in builds[cohort]:
+                check()
+                removed = _evict_native(gpu, selection, environment, host, check)
+                if removed:
+                    return dict(status='reclaimed', kind='native-pipeline', cohort=cohort, files=removed)
     for _, _, cohort in reversed(rows):
         check()
         if cohort in protected or not os.path.lexists(local/cohort):

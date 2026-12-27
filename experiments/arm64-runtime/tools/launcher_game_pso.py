@@ -280,6 +280,7 @@ def _selected_native_outputs(artifact,selected,report,scope,check,*,recipe_point
   if not os.path.lexists(parent):continue
   for path in directory(parent).iterdir():
    if re.fullmatch('native-pipeline-artifacts-v1-[0-9a-f]{64}',path.name):
+    if scope.get('native_namespaces') and path.name not in scope['native_namespaces']:continue
     roots.append(directory(path))
     if len(roots)>64:raise ValueError('bounded native output namespace lookup')
  outputs={};pins={}
