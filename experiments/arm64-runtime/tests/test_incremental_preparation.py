@@ -58,13 +58,19 @@ class Catalogues(unittest.TestCase):
   with patch.object(catalog,'read_ready',side_effect=change),self.assertRaisesRegex(ValueError,'source contents changed'):self.prepare()
  def test_historical_parser_is_not_silently_declared_equal_after_incremental_reader_changes(self):
   native=Path(catalog.__file__).parents[1]/'vendor/metal_api/shadps4'
-  self.assertEqual(catalog.legacy_scanners(native),[])
+  # The separately audited replay-only alias is intentional. The older
+  # whole-controller migration still has to reject this changed reader.
+  replay=catalog.replay_compatible_scanners(native)
+  self.assertEqual(len(replay),1)
+  self.assertEqual(catalog.legacy_scanners(native),replay)
+  with patch.object(catalog,'replay_compatible_scanners',return_value=[]):
+   self.assertEqual(catalog.legacy_scanners(native),[])
  def test_authored_pinned_same_parser_migration_keeps_existing_generation(self):
   # Exercise the migration protocol with an explicitly authored pin. This does
   # NOT change the production historical pin or claim the new parser is old.
   native=Path(catalog.__file__).parents[1]/'vendor/metal_api/shadps4'
   body=catalog.scanner_body_digest(Path(catalog.__file__).read_text())
-  with patch.object(catalog,'LEGACY_SCANNER_BODY',body):
+  with patch.object(catalog,'replay_compatible_scanners',return_value=[]),patch.object(catalog,'LEGACY_SCANNER_BODY',body):
    legacy=catalog.legacy_scanners(native);self.assertEqual(len(legacy),1)
    with patch.object(catalog,'scanner_identity',return_value=legacy[0]):first=catalog.prepare(project=self.project,gpu_root=self.gpu,game_root=self.game,source_root=native,cohort='a'*64,runner=self.runner)
    before=(first['generation']/'READY.json').read_bytes()
