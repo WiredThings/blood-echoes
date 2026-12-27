@@ -164,7 +164,7 @@ def reclaim(profile, report, check):
     return dict(status='current')
 
 
-_FEX_OUTPUT = re.compile(r'shard-[0-9a-f]{64}\.becc|units-shard-[0-9a-f]{64}\.becc\.bin|'
+_FEX_OUTPUT = re.compile(r'shard-[0-9a-f]{64}\.becc(?:\.seed)?|units-shard-[0-9a-f]{64}\.becc\.bin|'
                          r'(?:container(?:-records)?|plan)-[0-9a-f]{64}\.bin|container-index\.bin')
 
 
@@ -218,6 +218,9 @@ def _discard_fex(folder, check):
                 info = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                         or info.st_nlink != 1 or info.st_mode & 0o022):
+                    continue
+                # fex_disk_generate.h publishes a 32-byte key and 32-byte seed.
+                if entry.name.endswith(".seed") and info.st_size != 64:
                     continue
                 os.unlink(entry.name, dir_fd=fd)
                 removed += 1

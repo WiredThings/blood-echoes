@@ -205,6 +205,7 @@ class FexRetention(unittest.TestCase):
                      producer=dict(backend='fex',event='done',guest_executed=False))
         (folder/'ready.json').write_text(json.dumps(ready))
         os.utime(folder/'ready.json',(order,order))
+        (folder/('shard-'+key+'.becc.seed')).write_bytes(bytes.fromhex(key)*2)
         for name in ['shard-'+key+'.becc','units-shard-'+key+'.becc.bin','container-'+key+'.bin',
                      'container-index.bin','plan-'+key+'.bin','unrelated','repair-requests.bin']:
             (folder/name).touch()
@@ -222,7 +223,11 @@ class FexRetention(unittest.TestCase):
             preserve.append(path)
         for path in [self.current,self.rollback,self.alternate]:
             preserve.extend(path.iterdir())
-        self.assertEqual(self.collect()['files'],6)
+        invalid = self.old/('shard-'+'e'*64+'.becc.seed')
+        invalid.write_bytes(b'unrelated')
+        self.assertEqual(self.collect()['files'],7)
+        self.assertFalse((self.old/('shard-'+self.old.name+'.becc.seed')).exists())
+        self.assertEqual(invalid.read_bytes(), b'unrelated')
         self.assertFalse((self.old/'directory.bin').exists())
         self.assertTrue(all(p.is_file() for p in preserve))
         self.assertEqual(self.collect()['status'],'current')
