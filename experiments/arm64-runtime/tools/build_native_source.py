@@ -65,7 +65,8 @@ def python_framework_provider(value):
 
 
 def plan(*, repository, build_root, dependency_prefixes, protoc, python_provider,
-         version, revision, openssl_root=None, sdk_root=None):
+         version, revision, openssl_root=None, sdk_root=None, jobs=1):
+    need(type(jobs) is int and 1 <= jobs <= 8, "Use 1 to 8 build jobs")
     """Read source/tool identities only: no subprocess, mkdir or QA-state read."""
     repo = directory(repository)
     source = directory(repo / 'experiments/arm64-runtime')
@@ -123,16 +124,23 @@ def plan(*, repository, build_root, dependency_prefixes, protoc, python_provider
         net_config += ['-DOPENSSL_ROOT_DIR=' + openssl]
     commands = [dict(name='renderer-configure', argv=[cmake, '-S', str(source / 'vendor/metal_api'), '-B', str(renderer), *common,
                     '-DPKG_CONFIG_EXECUTABLE=' + tools['pkg-config']['path'], '-DBB_BUILD_GAME_PREPARATION=ON',
+                    '-DBB_BUILD_DETACHED_MODULE_COMPILER=ON', '-DBB_BUILD_DETACHED_PSO_COMPILER=ON',
                     '-DBB_GAME_PREPARATION_SOURCE_ROOT=' + str(source), '-DBB_DEV_FETCH_CAPTURE=ON', '-DBB_LTO=OFF', '-DBB_PGO=off']),
-                dict(name='renderer-build', argv=[cmake, '--build', str(renderer), '--parallel', '1', '--target',
+                dict(name='renderer-build', argv=[cmake, '--build', str(renderer), '--parallel', str(jobs), '--target',
                     'bbgpu', 'game-pso-preparer', 'game-module-preparer', 'bb-gpu', 'metadata-layout']),
                 dict(name='cpu-generate', argv=prepare),
                 dict(name='cpu-configure', argv=None, deferred='configure_native_build.plan: actual renderer FileAPI/includes/definitions'),
-                dict(name='cpu-build', argv=[cmake, '--build', str(cpu), '--parallel', '1', '--target', 'bb-game-arm64']),
+                dict(name='cpu-build', argv=[cmake, '--build', str(cpu), '--parallel', str(jobs), '--target', 'bb-game-arm64']),
                 dict(name='scanner-configure', argv=[cmake, '-S', str(source / 'bbcpu'), '-B', str(root / 'scanner'), *common, '-DBB_FEX_SCANNER_ONLY=ON']),
-                dict(name='scanner-build', argv=[cmake, '--build', str(root / 'scanner'), '--parallel', '1', '--target', 'bbcpu-scan']),
+                dict(name='scanner-build', argv=[cmake, '--build', str(root / 'scanner'), '--parallel', str(jobs), '--target', 'bbcpu-scan']),
+                dict(name='bbcpu-configure', argv=[py, str(source / 'tools/configure_bbcpu_build.py'),
+                    '--source-root', str(source), '--renderer-source-root', str(source), '--renderer-build', str(renderer),
+                    '--build-dir', str(root / 'bbcpu'), '--generated-dir', str(root / 'bbcpu-generated'),
+                    *[a for prefix in prefixes for a in ('--dependency-prefix', str(prefix))]]),
+                dict(name='bbcpu-build', argv=[cmake, '--build', str(root / 'bbcpu'), '--parallel', str(jobs), '--target',
+                    'bb-game-bbcpu', 'bbcpu-scan', 'bbrecomp']),
                 dict(name='net-configure', argv=net_config),
-                dict(name='net-build', argv=[cmake, '--build', str(net), '--parallel', '1', '--target', 'bbnet']),
+                dict(name='net-build', argv=[cmake, '--build', str(net), '--parallel', str(jobs), '--target', 'bbnet']),
                 dict(name='launcher-build', argv=['/bin/bash', str(repo / 'tools/macos/build_launcher.sh')]),
                 dict(name='layout-seal', argv=[py, str(source / 'tools/build_metadata_layout.py'), '--renderer-build', str(renderer),
                      '--project', str(root), '--source-root', str(source / 'vendor/metal_api/shadps4'), '--output', str(root / 'evidence/layout')])]
@@ -142,7 +150,7 @@ def plan(*, repository, build_root, dependency_prefixes, protoc, python_provider
                        BB_SWIFT_SCRATCH_PATH=str(root / 'gui/swift'), BB_RELEASE=version,
                        BB_SWIFT_JOBS='1', SDKROOT=sdk,
                        CMAKE_BUILD_PARALLEL_LEVEL='1', PYTHONDONTWRITEBYTECODE='1')
-    return dict(schema=1, status='plan-only', repository=str(repo), source_root=str(source), build_root=str(root),
+    return dict(schema=1, jobs=jobs, status='plan-only', repository=str(repo), source_root=str(source), build_root=str(root),
                 dependency_prefixes=list(map(str, prefixes)), python_provider=str(provider), openssl_root=openssl, sdk_root=None if sdk_root is None else sdk,
                 version=version, revision=revision, tools=tools, source_files=sources, environment=environment, commands=commands,
                 sdk_query=None if sdk_root is not None else ['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'],
@@ -264,7 +272,7 @@ def execute(value):
     expected = plan(
         repository=value['repository'], build_root=value['build_root'], dependency_prefixes=value['dependency_prefixes'],
         protoc=value['tools']['protoc']['path'], python_provider=value['python_provider'], version=value['version'], revision=value['revision'],
-        openssl_root=value['openssl_root'], sdk_root=value['sdk_root'])
+        openssl_root=value['openssl_root'], sdk_root=value['sdk_root'], jobs=value['jobs'])
     need(expected == value, 'source/tool/plan inputs changed')
     require_no_games()
     observer = NativeObserver()
@@ -309,7 +317,12 @@ def execute(value):
         sdk = value['sdk_root'] or run(value['sdk_query'], name='sdk-query', timeout=20).decode().strip()
         sdk = str(directory(Path(sdk).resolve(strict=True)))
         env = {k: v.replace('<SDKROOT>', sdk) for k, v in value['environment'].items()}
-        for section in ('renderer', 'net', 'scanner'):
+        import tarfile
+        with tarfile.open(root / 'source.tar', 'x') as archive:
+            runtime = Path(value['source_root'])
+            for name in ('src', 'vendor', 'config', 'tests', 'tools'):
+                archive.add(runtime / name, arcname='experiments/arm64-runtime/' + name)
+        for section in ('renderer', 'net', 'scanner', 'bbcpu'):
             query = root / section / '.cmake/api/v1/query'
             query.mkdir(parents=True, mode=0o700)
             (query / 'codemodel-v2').touch()
@@ -328,11 +341,15 @@ def execute(value):
         artifacts = {}
         roles = [('renderer', 'library', 'bbgpu'), ('renderer', 'gpu', 'bb-gpu'), ('renderer', 'worker', 'game-pso-preparer'),
                  ('renderer', 'module', 'game-module-preparer'), ('renderer', 'metadata', 'metadata-layout'),
-                 ('cpu', 'cpu', 'bb-game-arm64'), ('net', 'net', 'bbnet'), ('scanner', 'scanner', 'bbcpu-scan')]
+                 ('cpu', 'cpu', 'bb-game-arm64'), ('net', 'net', 'bbnet'),
+                 ('bbcpu', 'secondary', 'bb-game-bbcpu'), ('bbcpu', 'generator', 'bbrecomp'),
+                 ('bbcpu', 'secondary_scanner', 'bbcpu-scan'), ('scanner', 'scanner', 'bbcpu-scan')]
         for subdir, role, target in roles:
             path = target_artifact(root / subdir, target)
             need(run(['/usr/bin/lipo', '-archs', str(path)], name='arch-' + role, timeout=20).decode().strip() == 'arm64', 'artifact must be thin ARM64: ' + role)
             artifacts[role] = dict(path=str(path), sha256=digest(path))
+        abi = root / 'bbcpu/bbcpu-abi-identity.json'
+        artifacts['abi'] = dict(path=str(abi), sha256=digest(abi))
         app = root / 'gui/Blood Echoes.app'
         gui = app / 'Contents/MacOS/bbport'
         need(run(['/usr/bin/lipo', '-archs', str(gui)], name='arch-gui', timeout=20).decode().strip() == 'arm64', 'GUI must be thin ARM64')
@@ -365,6 +382,7 @@ def main():
     parser.add_argument('--dependency-prefix', type=Path, action='append', required=True)
     parser.add_argument('--openssl-root', type=Path)
     parser.add_argument('--sdk-root', type=Path)
+    parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--version', required=True)
     parser.add_argument('--revision', required=True)
     mode = parser.add_mutually_exclusive_group()
@@ -374,7 +392,7 @@ def main():
     args = parser.parse_args()
     value = plan(repository=args.repository, build_root=args.build_root, dependency_prefixes=args.dependency_prefix,
                  protoc=args.protoc, python_provider=args.python_provider, version=args.version, revision=args.revision,
-                 openssl_root=args.openssl_root, sdk_root=args.sdk_root)
+                 openssl_root=args.openssl_root, sdk_root=args.sdk_root, jobs=args.jobs)
     print(json.dumps(execute(value) if args.build else value, indent=2))
 
 

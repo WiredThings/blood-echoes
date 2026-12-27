@@ -398,7 +398,7 @@ def execute(args):
     if args.vertex_ab or vertex_on_f3:
         vertex_source(source["environment"])
     require_no_games()
-    status = subprocess.run(["/Users/k.d./.local/bin/cua-driver", "status"],
+    status = subprocess.run(["/path/to/home/.local/bin/cua-driver", "status"],
                             capture_output=True, text=True, timeout=10)
     if "daemon is not running" not in (status.stdout + status.stderr).lower():
         raise ValueError("Cua must be stopped before performance/game regression")

@@ -46,6 +46,17 @@ def freeze(stage,*,repository,build,game,toolchain,search_dirs):
     target=stage/'BBCPU-COMPONENT.json';need(not target.exists(),'CPU component already frozen')
     native_path=stage/'NATIVE-METAL.json';native=json.loads(owned(native_path).read_bytes())
     need(native.get('production')is False and native.get('game_runtime')=='fex-arm64','existing isolated FEX stage required')
+    from prepare_local_aot_stage import PRIVATE_PROJECT
+    result = assemble_kit(stage, repository=repository, build=build, game=game,
+                          toolchain=toolchain, search_dirs=search_dirs, scratch=PRIVATE_PROJECT/'state',
+                          native=native)
+    native_path.write_text(json.dumps(native,sort_keys=True,indent=2)+'\n')
+    return result
+
+def assemble_kit(stage, *, repository, build, game, toolchain, search_dirs, scratch, native):
+    # Used only on a new, empty component destination. The caller seals the outer app.
+    target = stage/'BBCPU-COMPONENT.json'
+    need(not target.exists() and native.get('game_runtime')=='fex-arm64','fresh FEX bundle required')
     need(subprocess.check_output(['/usr/bin/lipo','-archs',str(game)],text=True).strip()=='arm64','native bbcpu host required')
     symbols=subprocess.check_output(['/usr/bin/nm','-gU',str(game)],text=True)
     need('_bbcpu_run'in symbols and 'FEXCore'not in symbols,'whole independent bbcpu host required')
@@ -54,8 +65,7 @@ def freeze(stage,*,repository,build,game,toolchain,search_dirs):
     # main(), including read-only ABI queries. Reuse the existing scalar
     # capability scope; never weaken that constructor's admission for a probe.
     from launcher_runtime_profile import capability_environment
-    from prepare_local_aot_stage import PRIVATE_PROJECT
-    with capability_environment(PRIVATE_PROJECT,qa_root=PRIVATE_PROJECT/'state',prefix='bbcpu-host-contract-')as env:
+    with capability_environment(scratch,qa_root=scratch,prefix='bbcpu-host-contract-')as env:
         contract=json.loads(subprocess.check_output([str(game),'--cpu-backend-contract'],env=env,text=True,timeout=15))
     need(contract.get('schema')==1 and contract.get('backend')=='bbcpu'and contract.get('abi')==5 and contract.get('native_tsc')is True and
          contract.get('header_contract_sha256')==abi_doc['header_contract_sha256'],'actual game host and selected CPU tools have different ABI contracts')
@@ -85,7 +95,7 @@ def freeze(stage,*,repository,build,game,toolchain,search_dirs):
     resolver.sign_copied()
     subprocess.run(['/usr/bin/codesign','--force','--sign','-',str(app)],check=True,capture_output=True)
     source_root=stage/'bbcpu-producer';sources=freeze_source(repository,source_root)
-    doc=dict(schema=2,development_only=True,backend='bbcpu',default_execution='static',
+    doc=dict(schema=2,development_only=not native["production"],backend='bbcpu',default_execution='static',
              runtime_image_export=contract.get('runtime_image_export',0),
              producer_root='bbcpu-producer',producer_entry='experiments/arm64-runtime/tools/bbcpu_static_library.py',producer_files=sources,
              toolchain=toolchain,dependency_headers=header_files,runtime_dependencies={str(path.relative_to(stage)):sha(path)for path in resolver.machos if path not in roles.values()},
@@ -95,5 +105,7 @@ def freeze(stage,*,repository,build,game,toolchain,search_dirs):
     # Retain the original FEX roles and add the independently admitted CPU kit.
     native['frozen_runtime'].update({str(path.relative_to(stage)):sha(path)for path in roles.values()})
     native['frozen_runtime'].update(doc['runtime_dependencies'])
-    native_path.write_text(json.dumps(native,sort_keys=True,indent=2)+'\n')
+    if native['production']:
+        need(doc['runtime_image_export']==1, 'bbcpu host must support runtime export')
+        native['cpu_component_sha256']=sha(target)
     return dict(manifest_sha256=sha(target),cpu_sha256=sha(cpu),producer_files=len(sources),engine='bbcpu',fallback='bbcpu-own-translator',FEX_bridge=False)

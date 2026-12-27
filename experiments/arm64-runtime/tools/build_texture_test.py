@@ -2,7 +2,7 @@
 from pathlib import Path
 import shlex,subprocess,json,os
 P=Path(__file__).resolve().parents[1];B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api'
-old='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands','texture-cache-views-test'],text=True).splitlines()
 compile=next(shlex.split(l) for l in commands if ' -c ' in l and l.endswith('/test_texture_cache_views.mm'))
 compile=[x.replace(old,str(M)) for x in compile];obj=P/'build/texture-expansion-test.o'

@@ -1,3 +1,5 @@
+> **0.2.64 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](release/BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
+
 # Branch changes and third-party provenance
 
 [English overview](../README.md) · [中文概览](../README.zh-CN.md) · [使用指南](USER_GUIDE.zh-CN.md)

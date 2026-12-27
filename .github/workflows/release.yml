@@ -1,41 +1,27 @@
-# Deliberately manual and artifact-only. Publishing is a separate reviewed step.
-name: Blood Echoes Mac preview
+name: Blood Echoes ARM64 source check
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Preview version (no leading v); nothing is published'
-        required: true
-        default: '0.1.0'
 permissions:
   contents: read
 jobs:
-  build:
+  source:
     runs-on: macos-26
-    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          submodules: recursive
-          fetch-depth: 0
-      - name: Rosetta and build dependencies
+          python-version: '3.11'
+      - name: Check source archive and packaging contracts
         run: |
-          /usr/bin/arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
-          bash tools/macos/setup_deps.sh
-          BB_ARCH=arm64 bash tools/macos/setup_deps.sh
-          brew install python@3.11
-      - name: Build and test
-        run: |
-          bash tools/macos/build.sh
-          bash tools/macos/build_m2_native.command
-          swift test --package-path launcher-macos
-          python3 -m unittest discover -s tests -p 'test_optimized_launcher.py'
-      - name: Package
-        env:
-          PREVIEW_VERSION: ${{ inputs.version }}
-        run: bash tools/macos/package.sh "$PREVIEW_VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: blood-echoes-mac-preview
-          path: dist/*
-          if-no-files-found: error
+          set -eu
+          bash -n tools/macos/arm64_dependencies.sh
+          bash -n tools/macos/build_arm64.sh
+          tmp=$(mktemp -d)
+          git archive HEAD | tar -x -C "$tmp"
+          test "$(python3 "$tmp/tools/macos/build_identity.py" --required "$tmp")" = "$(git rev-parse HEAD)"
+          cd "$tmp/experiments/arm64-runtime"
+          for test in build_native_source native_build_manifest_package packaging_component_finalize; do
+            python3 -B -m unittest discover -s tests -p "test_$test.py"
+          done
+  # The full build requires macOS 27 and a matching Xcode and Metal toolchain.
+  # Follow docs/release/BUILD-ARM64.md on an Apple Silicon machine.

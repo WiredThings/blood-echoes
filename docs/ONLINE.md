@@ -52,7 +52,7 @@ shadPS4/bbhost 客户端之间的实时互通。服务状态和配对兼容性�
 
 - 离线时在 `dlopen` 前返回，不初始化网络模块或网络线程；启动入口删除继承的网络凭据和路由覆盖。
   这保证了模块加载隔离，不替代实际帧率/内存对照。
-- 联网模块独立编译为 x86-64 `libbbnet.dylib`，游戏宿主仍经 Rosetta 运行。
+- 联网模块独立编译为 ARM64 `libbbnet.dylib`，游戏宿主使用 FEX 或 bbcpu。
   Metal 渲染库不重新链接，打包校验渲染库哈希不变；现有两级页表、速度图、剔除和资源回收补丁保留。
 - 游戏 HTTP/SSL 和必要的 NP、匹配接口交给模块；奖杯、商店和个人资料对话框保留本地处理。
 - 使用 The Hunter’s Dream 后端。TLS 使用系统信任根并校验证书；令牌只附加到明确允许的 THD HTTPS 服务源。
@@ -68,17 +68,7 @@ The Hunter’s Dream 适配。原文件哈希及许可证见 `gpu/bbnet/UPSTREAM
 `SHADNET-PORT.md`。`vendor-changes.diff` 保留上游的移植记录，Mac 适配差异另见
 `MAC-CHANGES.patch`。保留 GPL 和各依赖许可。
 
-在已有 Metal 构建依赖的源码目录中，只构建可选网络模块：
-
-```sh
-BB_BUILD_JOBS=2 bash tools/macos/setup_online_deps.sh
-BB_BUILD_JOBS=2 bash tools/macos/build_online.sh
-```
-
-完整源码构建入口 `tools/macos/build_from_source.sh` 会依次准备联网依赖、编译模块并将模块和许可
-打包到暂存应用。它仍要求干净 Git 工作区，不会安装到“应用程序”或修改存档。
-网络依赖为固定版本 OpenSSL、Protobuf、MiniUPnP、nlohmann/json 和 cpp-httplib；
-依赖清单以 `setup_online_deps.sh` 和 `gpu/bbnet/CMakeLists.txt` 为准。
+联网模块源码位于 [vendor/bbnet](../experiments/arm64-runtime/vendor/bbnet)。[ARM64 构建脚本](release/BUILD-ARM64.md)会编译并打包联网模块，无需令牌或登录。登录信息由玩家在运行时提供。
 
 ## English summary
 
@@ -87,5 +77,4 @@ are verified; the user verified chalice search and joining. Message creation/lis
 exercised locally in the game, without independent delivery confirmation. Glyph lookup, paired
 co-op/invasion and offline performance equivalence remain unverified. Online/offline share formal game saves. Going online archives old checkpoints and seeds a new baseline. F2 works in either mode; every F3 restore starts offline, strips credentials and stays offline until online is explicitly enabled again. A persistent per-save offline marker protects against launcher crashes. Manual offline transitions seed a checkpoint, while F3 retries preserve their target. Legacy formal copies are backed up before one-time migration; QA is never migrated. Tokens stay in the existing THD Keychain item.
 
-The 0.2.40 release rebuilds only the launcher from the committed public source export. Its game host, online module, Metal renderer and Vulkan compatibility binaries are retained from 0.2.39 and verified unchanged. This is not a newly completed full dependency rebuild.
-The updated full-build script includes network dependencies and corresponding-source export.
+The [ARM64 source build](release/BUILD-ARM64.md) compiles the network module from vendored source. No service account is required to build.

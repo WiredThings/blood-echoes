@@ -32,7 +32,7 @@ def run(command,log,cwd=B):
    except subprocess.TimeoutExpired:proc.kill();proc.wait()
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines();rel='shadps4/video_core/renderer_metal/mtl_presenter.mm'
 cmd=next(shlex.split(x)for x in commands if x.startswith(('/usr/bin/c++','/usr/bin/clang++'))and x.endswith('/'+rel))
-original='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+original='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
 snapshot=e/'source/shadps4/video_core/renderer_metal';snapshot.mkdir(parents=True)
 shutil.copy2(M/rel,snapshot/'mtl_presenter.mm');shutil.copy2(M/'shadps4/video_core/renderer_metal/mtl_present_dump.h',snapshot/'mtl_present_dump.h')
 if a.range_audit:shutil.copy2(Path(base['evidence'])/'texture_cache.cpp',e/'range-audit-source.cpp')

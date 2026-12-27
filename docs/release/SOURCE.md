@@ -1,26 +1,6 @@
-# Source for the standalone release
+# Blood Echoes source
 
-[User guide](../USER_GUIDE.md) · [中文使用指南](../USER_GUIDE.zh-CN.md) · [Third-party provenance](../THIRD_PARTY_CHANGES.md)
-
-## Current M4 Metal work
-
-Blood Echoes is the maintained WiredThings fork, formerly named Bloodborne Optimized.
-Current launcher, runtime integration and ordered Metal adapter patches are published on
-the `optimized` branch of `WiredThings/blood-echoes`:
-
-```sh
-git clone --recurse-submodules --branch optimized https://github.com/WiredThings/blood-echoes.git
-cd blood-echoes
-BB_BUILD_JOBS=2 bash tools/macos/build_from_source.sh 0.2.37-source1
-```
-
-See [BUILD-OPTIMIZED.md](BUILD-OPTIMIZED.md) and the [README](../../README.md#build-from-source).
-The build creates its own base app and needs no installed app or game files. The complete
-Release source archive contains pinned submodule sources with all adapter patches applied.
-Use the recursive clone to retain the Git metadata required by revision guards.
-
-The `v0.2.37` tag includes the opt-in online module; older tags and their asset filenames
-remain historical releases. Private World Warper tools, routes, game data and saves are excluded.
+For 0.2.64 see [Build ARM64](BUILD-ARM64.md) and [the release tag](https://github.com/WiredThings/blood-echoes/tree/v0.2.64). The app records its Git revision. The corresponding release archive includes the project-owned runtime sources, vendored engine sources and build scripts. Apple tools and Homebrew dependencies are external. No proprietary game data is required for compilation.
 
 ## Original standalone release (historical)
 

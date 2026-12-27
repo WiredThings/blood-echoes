@@ -1,3 +1,5 @@
+> **0.2.64 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
+
 # Build the current Metal + Vulkan app from source
 
 [English quick start](../../README.md#build-from-source) · [中文快速开始](../../README.zh-CN.md#从源码构建)

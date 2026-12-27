@@ -1,3 +1,5 @@
+> **0.2.64 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
+
 A new build of **bbport for Mac**, Bloodborne on Apple Silicon. **Experimental.** No game files
 are included: you need your own decrypted copy of Bloodborne (CUSA03173) merged with the 1.09
 update.

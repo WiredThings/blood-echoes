@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from pathlib import Path
 import shlex,subprocess,json
-P=Path(__file__).resolve().parents[1];B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api';old='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+P=Path(__file__).resolve().parents[1];B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api';old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands','texture-cache-views-test'],text=True).splitlines()
 compile=next(shlex.split(l)for l in commands if ' -c 'in l and l.endswith('/test_texture_cache_views.mm'));compile=[x.replace(old,str(M))for x in compile if x not in ('-DNDEBUG','-DNDEBUG=1')];compile[1:1]=['-UNDEBUG','-I'+str(P/'tests/metal')]
 obj=P/'build/test-hot-staging.o';compile[compile.index('-o')+1]=str(obj);compile[compile.index('-MF')+1]=str(obj.with_suffix('.d'));compile[-1]=str(P/'tests/metal/test_hot_staging.mm');subprocess.run(compile,cwd=B,check=True)

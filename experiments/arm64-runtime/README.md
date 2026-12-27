@@ -1,3 +1,5 @@
+> **0.2.64 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](../../docs/release/BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
+
 # Isolated ARM64 runtime development snapshot
 
 Current CPU direction: retain FEX and integrate whole bbcpu as a separately selected backend, with default local static compilation and bbcpu-only fallback. No FEX/static-library hybrid. See [the current integration plan and verified boundaries](docs/bbcpu-integration.zh-CN.md). Existing FEX work and evidence below remain preserved; the first full-game bbcpu library is still compiling and does not establish gameplay or performance acceptance.

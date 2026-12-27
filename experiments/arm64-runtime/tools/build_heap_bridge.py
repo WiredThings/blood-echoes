@@ -4,7 +4,7 @@ Build-time baseline objects only; installed binaries never reference the old sou
 """
 from pathlib import Path
 import shlex,subprocess,json,os,hashlib
-P=Path(__file__).resolve().parents[1];B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api';old='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+P=Path(__file__).resolve().parents[1];B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api';old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines()
 objects={}
 for source in ['shadps4/video_core/rasterizer_core_pipe.cpp','shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp','shadps4/video_core/renderer_metal/mtl_rasterizer.mm','shadps4/video_core/renderer_metal/mtl_memory_stats.mm','shim/bbport_resource_lifetime.cpp','shim/bbport_heap_sites.cpp','shadps4/common/path_util.cpp','shim/bbgpu.cpp','shim/bbport_guest_hooks.cpp','shadps4/video_core/texture_cache/texture_cache.cpp','shim/remote/remote_front.cpp','shim/remote/remote_back.cpp','shadps4/video_core/renderer_metal/mtl_shader.mm','shadps4/video_core/renderer_metal/mtl_pso_cache.mm','shadps4/video_core/renderer_metal/mtl_scheduler.mm','shadps4/core/libraries/videoout/driver.cpp']:

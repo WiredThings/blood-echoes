@@ -1,33 +1,14 @@
-# Blood Echoes：macOS 血源运行器
+# Blood Echoes · macOS 血源运行器
 
-[English](README.md) · [下载 Latest](https://github.com/WiredThings/blood-echoes/releases/latest) · [使用指南](docs/USER_GUIDE.zh-CN.md) · [分支改动与第三方来源](docs/THIRD_PARTY_CHANGES.md)
+[English](README.md) · [下载 0.2.64](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.64) · [使用指南](docs/USER_GUIDE.zh-CN.md) · [源码构建](docs/release/BUILD-ARM64.md)
 
-开发分支的macOS 27+ ARM64版本使用FEX游戏运行时和原生Metal后端，无需Rosetta 2；默认增量准备本机Metal库和管线，普通暖启动复用未变化的已完成准备，F3保留原会话快速恢复。最新整合加入缓存／纹理范围修复及默认开启、可关闭的顶点运算优化。它与下文的Latest Release分开，见[复用规则](experiments/arm64-runtime/docs/ordinary-warm-reuse.zh-CN.md)和[本轮来源与验收](experiments/arm64-runtime/docs/upstream-refresh-20261030.zh-CN.md)。
-
-开发版已修复大缓存准备超时、暖启动登记数量上限及原生输出反复触发整批准备的问题。无变化启动直接复用已登记结果；首次准备仍可能耗时数分钟。见[启动修复与实测边界](experiments/arm64-runtime/docs/startup-preparation-repair-20261103.zh-CN.md)。本轮不更新已发布的 Release。
-
-隔离开发包正在接入 [bloodborne-native 的 bbcpu](https://github.com/bloodborne-native/bloodborne-recomp)，作为与FEX独立、可选择的CPU后端：本机生成/编译ARM64静态游戏代码，保留bbcpu自身译码器兜底，不建设FEX与静态库的混合桥。原启动器、当前Metal载荷和FEX选择继续保留。本机全游戏静态编译、已登记代码范围复用与HLE调用快路已通过隔离站桩对照；其余兼容性和正式封装仍待验收，尚非已发布Release，也未改为默认。见[接入方案](experiments/arm64-runtime/docs/bbcpu-integration.zh-CN.md)和[最新快路验证与对照](experiments/arm64-runtime/docs/bbcpu-fastpaths-20261031.zh-CN.md)。
-
-这是 [DiAvisoo/bbport-mac-optimized](https://github.com/DiAvisoo/bbport-mac-optimized) 的
-**WiredThings 分支**，提供独立 macOS 启动器、**直接 Metal 渲染**、**MetalFX 时域升频**，
-以及英文、简体中文、繁体中文启动器界面。当前 **0.2.51** 修复细分曲面阶段的数据布局错配，
-加入默认关闭的相同着色器库复用实验。渲染器可在独立 ARM64 进程中运行，游戏本身仍使用 Rosetta。
-此前 0.2.50 的 M4 八轮对照测得原生宿主约 6% 的平均帧率收益；本版不宣称再次获得同等提升。
-保留存档历史管理和可选 iCloud Drive 同步。“关于”括号内显示源码 Git 短提交号，下载请认准 Latest。
-
-0.2.36 起为新配置默认采用原版模型细节，并提示强制低 LOD 可能造成墙体或地板缺失。
-已有配置若遇到缺失场景，请将“模型细节”改为 **游戏默认（0）** 后重新启动。
-
-启动器本身是原生 Apple Silicon 程序；游戏代码仍通过 **Rosetta 2** 运行，
-受支持的 Metal 宿主在独立 ARM64 进程中原生执行，旧路径回退仍使用 Rosetta。项目基于 bbport、shadPS4 和社区渲染器工作，不是 FS／Sony 官方 PC 版。
-
-独立 ARM64 Metal 宿主在支持的 macOS 27+ 安装包中默认开启，高级设置可切回旧路径；macOS 26 自动保留旧路径。
-[实验说明与构建方法](docs/release/ARM64-METAL-EXPERIMENT.md)记录了兼容范围和验证边界。
+本项目基于 [DiAvisoo 的优化启动器](https://github.com/DiAvisoo/bbport-mac-optimized)、bbport、shadPS4 和社区 Metal 渲染器，供玩家在 Apple Silicon 上运行自己持有的游戏副本。项目与发行商无隶属关系。
 
 ## 安装与启动
 
-需要 **Apple Silicon Mac、macOS 26 或更新版本、Rosetta 2**，以及自行准备的、
-**已合并 1.09 更新的解密游戏文件**。安装包自带 Python 和运行库，游玩无需安装 Xcode、Homebrew 或自行编译。
+**0.2.64 要求 Apple Silicon 和 macOS 27 或更新版本。** FEX 默认在本机翻译游戏代码，启动器、CPU 宿主和独立 Metal 渲染器均以 ARM64 运行，无需 Rosetta。macOS 26 用户请保留 [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) 和原来的 Rosetta 环境。
+
+请自行准备已解密并合并 **1.09** 更新的游戏目录。安装包内含 Python 和运行库。请在 Xcode 中安装 Metal Toolchain，供本机编译 Metal 库。可选的 bbcpu 后端还需要 Xcode 编译器和 SDK。建议先使用 FEX。
 
 1. 从 [Latest Release](https://github.com/WiredThings/blood-echoes/releases/latest)
    下载 **macOS.zip** 安装包。
@@ -94,23 +75,9 @@ mkdir "$GAME_MERGED" && \
 本项目不提供游戏、本体更新或中文文本／字体。检查方法见[使用指南](docs/USER_GUIDE.zh-CN.md)，
 语言要求见[中文支持](#中文支持与第三方补丁)。
 
-## 本分支做了哪些工作
+## 启动时会发生什么
 
-| 方面 | 相对优化版上游新增／集成的内容 |
-| --- | --- |
-| 多语言 | 三种启动器语言；独立的游戏语言选择；内置官方中文区域解锁，社区汉化独立导入与校验 |
-| Metal 后端 | 将 Huax-1839 的 Metal 引擎接入现有启动器、运行时、语言／分辨率补丁和快速存读档；保留 Vulkan 兼容路径 |
-| 时域输入 | 将 IFreemz 的游戏速度图镜像路线适配到 MetalFX；合批速度图绘制，关闭动态模糊时仍保留速度图生成 |
-| 内存 | 按图形内存账本计预算，避免重复计算 no-copy 游戏内存；完善 GPU 完成后的回收、闲置上传后备回收、分配代次跟踪和失效采样副本回收 |
-| 地址表 | 把固定 1 GiB GPU 平铺地址表改为两级页表，同步修改着色器寻址 |
-| 稳定性 | 后台预处理遇到异常资源格式时回到顺序渲染路径重新读取；断言发生时记录线程和调用栈 |
-| 渲染效率 | 采样器快速缓存；安全省略无用附件加载；直接清除场景副本；alpha 合并；兼容清除合批、复制／平铺、资源访问与同步细化 |
-| 前端 | 最多 36 项 Metal 优化开关、依赖和证据标识；按后端显示适用选项；修正呈现／帧率标签；按 macOS 规格处理并署名图标 |
-| Vulkan 兼容 | 保留此前移植的着色器和命令内存修复，使用独立缓存；这些 Vulkan 专用改动不算作 Metal 加速 |
-
-独立启动器、超宽屏界面管理、补丁系统和快速存读档的基础来自上游。
-Metal 引擎、原始游戏补丁、移植算法均保留原作者归属。
-[来源表](docs/THIRD_PARTY_CHANGES.md)进一步区分上游已有功能、第三方移植和本分支的集成工作。
+首次启动会在本机准备 FEX 代码和 Metal 库。游戏退出后保留启动器窗口，空闲时可继续恢复历史记录、维护 FEX 分片并增量处理管线。点击启动游戏可优先进入游戏。变化或缺失的缓存可能重建，新场景仍可能短暂卡顿。安装包不含游戏代码或缓存。详见[本版变更](docs/release/0.2.64.md)。
 
 ## 中文支持与第三方补丁
 
@@ -152,11 +119,11 @@ Metal 引擎、原始游戏补丁、移植算法均保留原作者归属。
   历史对照和内存取舍见[测量说明](docs/THIRD_PARTY_CHANGES.md#measurements-and-limits)。
 
 优化保留已选分辨率、特效和有效缓存容量；速度图等功能仍有资源成本，内存预算也不是进程 RAM 硬上限。
-首次进入区域仍可能因资源加载或着色器／管线编译短暂卡顿。此前放弃的离线编译库实验不在正式发行中。
+首次进入区域仍可能因资源加载或着色器／管线编译短暂卡顿。
 
 ## 实验性联网接入
 
-0.2.51 启动器提供默认关闭的可选“联网”区，通过独立 bbnet 模块在 Metal 后端接入 The Hunter’s Dream。
+0.2.64 启动器提供默认关闭的可选“联网”区，通过独立 bbnet 模块在 Metal 后端接入 The Hunter’s Dream。
 隔离客户端已验证网站设备授权、游戏服务器公告和圣杯地牢“搜索 → 加入”；留言已完成游戏内
 写入、列表查看和删除，尚未由第二客户端确认送达。按铭文直接搜索、合作和入侵尚未验证。
 正式版联网、离线共用正常存档。进入联网前归档旧快速存档，并从当前正常存档建立新检查点。F2 在两种模式均可保存，F3 始终离线恢复，直到主动重新开启联网。存档管理区分当前正常存档、活动快速存档与历史备份，支持独立备份和校验导出；配对码可点击复制，联网服务固定为 The Hunter’s Dream。QA 存档只用于开发，永远不参与正式版迁移。自动历史按 3／3／5 保留，手动及标记保留的备份不清理。可选 iCloud Drive 只同步最新正常存档，冲突由用户选择；见[存档与同步说明](docs/USER_GUIDE.zh-CN.md#存档管理)。详见[联网说明](docs/ONLINE.md)。
@@ -172,52 +139,13 @@ Metal 引擎、原始游戏补丁、移植算法均保留原作者归属。
 
 ## 从源码构建
 
-需要 **Apple Silicon Mac、macOS 26+**、Xcode 27+（或包含 Swift 和 macOS 27+ SDK 的配套
-Command Line Tools）、Apple Silicon [Homebrew](https://brew.sh)、Rosetta 2、Git 和网络。
-脚本会下载固定版本的公开依赖源码，原生构建工具、头文件包和 Python 3.11 由 Homebrew 提供。
-**不依赖游戏文件、模组、旧版 Release 或本机已安装的 Bloodborne App。**
-依赖没有全部内置在主仓库中；这里提供的是联网源码构建流程，不承诺离线构建或产物逐字节一致。
-
-```sh
-xcode-select --install   # 已安装 Xcode / Command Line Tools 可跳过
-softwareupdate --install-rosetta --agree-to-license
-
-git clone --recurse-submodules --branch optimized https://github.com/WiredThings/blood-echoes.git
-cd blood-echoes
-export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-BB_BUILD_JOBS=2 bash tools/macos/build_from_source.sh 0.2.51-source1
-```
-
-脚本依次初始化子模块、编译 x86-64 和 ARM64 Metal 依赖及 arm64 Vulkan 驱动、安装固定版本的
-SPIRV-Cross／xbyak，构建两种架构的 Vulkan 运行组件、Metal 渲染器和增强运行时，
-编译独立联网模块，测试启动器，再打包**包含两个后端、Python 和运行库的完整 App**。
-Metal 适配补丁系列会按顺序应用。各组件串行构建，组件内部默认两并发；
-内存紧张可改成 `BB_BUILD_JOBS=1`，编译前先退出游戏。
-首次会下载并编译较多依赖，请预留数十 GiB 磁盘空间。脚本不会安装到“应用程序”、
-启动游戏或修改存档／设置。
-
-产物位置：
-
-- `out/source-release-0.2.51-source1/Blood Echoes.app`
-- `dist/Blood-Echoes-0.2.51-source1.zip`：Metal + Vulkan 完整应用
-- `dist/blood-echoes-0.2.51-source1-source.tar.gz`：对应源码及依赖
-- `dist/source-build-verification.json`：最终打包、签名与动态链接检查结果
-- `dist/source-build-SHA256SUMS.txt`：最终 App ZIP 与源码包的校验和
-
-请使用干净克隆；打包器会拒绝未提交的项目文件。再次生成完整 App 时换一个版本后缀，
-避免覆盖已有暂存结果。依赖已由此流程准备好后，可运行
-`BB_SKIP_DEPS=1 BB_BUILD_JOBS=2 bash tools/macos/build_from_source.sh 0.2.51-source2`。
-保留 `.git`：GitHub 自动生成的源码 ZIP 不含子模块；Release 的源码检查包没有构建守卫所需的
-Git 元数据。`optimized` 分支包含此构建入口，并继续接收后续修复。
-
-如果 SDK 与链接器不匹配，将 `SDKROOT` 改为当前编译器支持的已安装 SDK，避免旧链接器搭配新 SDK。
-分步指令、验证边界和排错见[详细构建指南](docs/release/BUILD-OPTIMIZED.md)。
+请按[ARM64 构建指南](docs/release/BUILD-ARM64.md)操作。Release 源码包与普通 Git 克隆均含渲染器、两套 CPU 源码及联网模块。无需递归拉取旧子模块、预装本应用或提供游戏文件。外部开发依赖见指南。
 
 ## 源码与致谢
 
 - [源码、固定依赖与构建方法](docs/release/SOURCE.md)
 - [完整分支工作与第三方署名](docs/THIRD_PARTY_CHANGES.md)
-- [0.2.51 变更](docs/release/0.2.51.md) · [反馈问题](https://github.com/WiredThings/blood-echoes/issues)
+- [0.2.64 变更](docs/release/0.2.64.md) · [反馈问题](https://github.com/WiredThings/blood-echoes/issues)
 
 感谢 **DiAvisoo、bmy/bbport-mac、deadinside28、shadPS4、Huax-1839、IFreemz、Awakenchan、
 Wooloomooloo2／Mark Hall** 及各依赖组件贡献者。

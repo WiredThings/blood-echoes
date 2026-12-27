@@ -10,18 +10,18 @@
     "binary_sha256": "3f59a7dcecd0475fd847a445d237c3f62737ae850cf29756e07adc69b335161f",
     "library": "/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype/evidence/derived-pso-gpu-1792949840875543000/libbbgpu.derived-pso-1792949840901813000.dylib",
     "library_sha256": "d23894136ecd8df8109850d92bfc82399d0939dd2fbed1ce666dde6366ea26be",
-    "source_root": "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay",
+    "source_root": "/path/to/historical-checkout/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay",
     "execution_root": "/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype/evidence/derived-pso-native-1792950118685264000-attempt2",
     "compile": [
       "/usr/bin/clang++",
       "-c",
       "-o",
       "/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype/evidence/derived-pso-native-1792950118685264000-attempt2/derived-native.o",
-      "-I/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/evidence/parallel-derived-pso-native-20261026",
+      "-I/path/to/historical-checkout/experiments/arm64-runtime/evidence/parallel-derived-pso-native-20261026",
       "-I/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype/tests/metal",
-      "-I/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay/vendor/metal_api",
-      "-I/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay/vendor/metal_api/shim",
-      "-I/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay/vendor/metal_api/shadps4",
+      "-I/path/to/historical-checkout/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay/vendor/metal_api",
+      "-I/path/to/historical-checkout/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay/vendor/metal_api/shim",
+      "-I/path/to/historical-checkout/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay/vendor/metal_api/shadps4",
       "-DFMT_SHARED",
       "-I/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype/vendor/metal_api/shim",
       "-I/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype/vendor/metal_api/shadps4",
@@ -259,7 +259,7 @@
         "native_half_oracle": true,
         "actual_warmup": true
       },
-      "log": "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/evidence/parallel-derived-pso-native-20261026/seed.log"
+      "log": "/path/to/historical-checkout/experiments/arm64-runtime/evidence/parallel-derived-pso-native-20261026/seed.log"
     },
     {
       "mode": "warm",
@@ -281,7 +281,7 @@
         "native_half_oracle": true,
         "actual_warmup": true
       },
-      "log": "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/evidence/parallel-derived-pso-native-20261026/warm.log"
+      "log": "/path/to/historical-checkout/experiments/arm64-runtime/evidence/parallel-derived-pso-native-20261026/warm.log"
     }
   ],
   "all_passed": true,

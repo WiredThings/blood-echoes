@@ -1,30 +1,14 @@
-# Blood Echoes 0.2.41: user guide
+# Blood Echoes 0.2.64 user guide
 
-[简体中文](USER_GUIDE.zh-CN.md) · [Project overview](../README.md) · [Changes and credits](THIRD_PARTY_CHANGES.md)
+[简体中文](USER_GUIDE.zh-CN.md) · [Project](../README.md)
 
-This guide covers the WiredThings **0.2.41 preview**. Older upstream guides describe
-different backends and defaults. Download the [complete public app](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.41).
+## Install and play
 
-About shows `version (source Git short commit)`; the numeric macOS build number remains separate. Download Latest; older packages remain available as Pre-release.
+**0.2.64 requires Apple Silicon and macOS 27 or later.** The default FEX runtime translates game code on your Mac. The launcher, CPU host and separate Metal renderer run as ARM64 processes without Rosetta. For macOS 26, keep [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) and its Rosetta setup.
 
-## Requirements and installation
+Provide your own decrypted game folder with update **1.09** merged. The ZIP includes Python and the runtime libraries. Install the Metal Toolchain in Xcode for local Metal compilation. The optional bbcpu backend also needs the Xcode compiler and SDK. Start with FEX.
 
-- Apple Silicon Mac, **macOS 26 or newer**, and **Rosetta 2**. The launcher is ARM64; Metal-path
-  game code remains x86-64 under Rosetta. The separate Metal host is ARM64 on supported macOS 27+ packages; macOS 26 retains the x86 fallback. Local validation focuses on the base M4 Mac mini
-  with 10 GPU cores and 16 GB RAM; other models do not inherit a frame-rate guarantee.
-- Your own decrypted Bloodborne installation, with **update 1.09 merged in**.
-- Python and runtime libraries are bundled. No Xcode, Homebrew or compilation is needed to play.
-
-Extract `Blood-Echoes-0.2.41-macOS.zip`, move **Blood Echoes.app** to Applications,
-and open it. The app is ad-hoc signed, not notarized; if macOS blocks it, use **System Settings →
-Privacy & Security → Open Anyway** for this app. Rosetta can be installed through macOS or with:
-
-```sh
-softwareupdate --install-rosetta --agree-to-license
-```
-
-For updates, quit the game and launcher before replacing the **complete app**. Saves and settings
-are outside the bundle and remain in place. Keep a backup of valued progress before trying builds.
+Download the macOS ZIP, verify its checksum, then move the extracted app to Applications. The build is ad-hoc signed without Apple notarization. Back up saves before updating.
 
 ## Prepare the game folder
 
@@ -157,11 +141,7 @@ MetalFX. It is enabled by default when applicable and costs GPU work/auxiliary t
 final blur passes. Unsupported draws retain conservative fallbacks; every game scene is not
 certified for temporal quality. Restart after changing these settings.
 
-**Metal** is the default backend. **Vulkan (compatibility)** retains the ARM64 renderer/KosmicKrisp
-path, with separate caches and FSR 3.1/TAA choices. Switching backend does not convert saves.
-HDR, RCAS/sharpness, preupload and Vulkan validation are shown only on Vulkan. Their saved
-preferences are retained. Metal's **VSync / Unsynced** choices describe its actual presentation
-behavior; legacy Mailbox/Immediate names do not imply different Metal queue implementations.
+This ARM64 package uses Metal. Legacy Vulkan options apply only to earlier releases.
 
 In **Frame rate**, 0 means **no additional FPS limit**, rather than a 120 Hz cap. The selected
 30/60/90/unlocked game patch and presentation synchronization still affect actual frame rate.
@@ -304,21 +284,17 @@ save folder and select the copy. Do not use app deletion or shader-cache deletio
 | Slowdown after GPU profiling | Turn GPU timing/frame statistics off for normal play; detailed timing can lower FPS |
 | High memory / crackling / crash | Exit before launching a second copy; retain the log and report scene/session details. Crackling and long-session behavior are not claimed fixed |
 | Source-folder warning in a complete app | In launcher Settings choose the built-in engine; if files are missing, re-extract the complete public ZIP |
-| Help opens an older upstream page | Update to 0.2.41; its Help and About links target this fork, with a Chinese guide for Chinese launcher languages |
+| Help opens an older upstream page | Update to 0.2.64; its Help and About links target this fork, with a Chinese guide for Chinese launcher languages |
 
 Report to [this fork's Issues](https://github.com/WiredThings/blood-echoes/issues), including
 app version, Mac/RAM, macOS, backend, output and scene resolution/preset, effects, scene/location,
 and a short relevant log excerpt. Remove private paths where appropriate. Do not upload game
 files or saves. Public packages omit local benchmark/analyzer tools; runtime diagnostics are optional.
 
-For source work, use [SOURCE.md](release/SOURCE.md), [build instructions](release/BUILD-OPTIMIZED.md)
-and [third-party provenance](THIRD_PARTY_CHANGES.md). The 0.2.41 release tag/source archive is an
+For source work, use [SOURCE.md](release/SOURCE.md), [build instructions](release/BUILD-ARM64.md)
+and [third-party provenance](THIRD_PARTY_CHANGES.md). The 0.2.64 release tag/source archive is an
 immutable build snapshot; current branch documentation can include later corrections.
 
 Blood Echoes was previously named Bloodborne Optimized. The app and repository names
 changed; bundle identifiers, preferences and existing save/data paths are retained.
 No migration is required.
-
-The **ARM64 renderer host** option (0.2.50) selects the separate native renderer. It defaults
-on when supported; turning it off returns to in-process Metal. The game still requires
-Rosetta. Existing save paths, language selection and cache capacities do not change.

@@ -530,7 +530,7 @@ def execute(args):
     from native_observer import NativeObserver
     from qa_memory_policy import MemoryPolicy
     require_no_games()
-    status=subprocess.run(['/Users/k.d./.local/bin/cua-driver','status'],capture_output=True,text=True,timeout=10)
+    status=subprocess.run([str(Path.home()/'.local/bin/cua-driver'),'status'],capture_output=True,text=True,timeout=10)
     if 'daemon is not running' not in (status.stdout+status.stderr).lower():
         raise ValueError('Cua must remain stopped during isolated game regression')
     cpu, cpu_plan, cpu_result=verify_cpu(args.cpu_root)

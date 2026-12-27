@@ -1,3 +1,5 @@
+> **0.2.64 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](../../../docs/release/BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
+
 # ARM64 干净检出构建：剩余交付清单
 
 2026-10-26 更新：提交 `8ec54a30` 的干净 Git 归档已通过正常 renderer（235 TU）、双 helper、FEX/CPU/cache-generator 实际构建，完整 layout 与实际同 DSO 加载验证也已通过；见 [`normal-source-build-checkpoint.zh-CN.md`](normal-source-build-checkpoint.zh-CN.md)。后续有界 batch main 另有原生对照，不能冒充整树已包含该改动。外部依赖仍来自明确的既有前缀，最终正常产物 QA 组包、空依赖前缀构建、集中回归与可移植目录合同仍未完成。正式应用、存档、设置和缓存未改，三个上下文接口不构成交付前置。

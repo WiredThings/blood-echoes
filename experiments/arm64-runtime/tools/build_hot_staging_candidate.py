@@ -3,7 +3,7 @@
 from pathlib import Path
 import hashlib,json,shlex,subprocess
 P=Path(__file__).resolve().parents[1];B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api'
-old='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
 source='shadps4/video_core/renderer_metal/mtl_runtime.mm'
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines()
 compile=next(shlex.split(l)for l in commands if l.startswith(('/usr/bin/c++','/usr/bin/clang++'))and l.endswith('/'+source))

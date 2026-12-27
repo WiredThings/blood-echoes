@@ -3,7 +3,7 @@
   "production_source_modified": false,
   "game_launched": false,
   "existing_cache_walker": false,
-  "source_root": "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay",
+  "source_root": "/path/to/historical-checkout/experiments/arm64-runtime/evidence/pso-derived-integration/local/overlay",
   "binary": "/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype/evidence/derived-pso-native-1792950118685264000-attempt2/derived-native",
   "binary_sha256": "3f59a7dcecd0475fd847a445d237c3f62737ae850cf29756e07adc69b335161f",
   "library": "/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype/evidence/derived-pso-gpu-1792949840875543000/libbbgpu.derived-pso-1792949840901813000.dylib",

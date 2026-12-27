@@ -18,7 +18,7 @@ def run(cmd,log):
    process.terminate()
    try:process.wait(timeout=3)
    except subprocess.TimeoutExpired:process.kill();process.wait()
-commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines();old='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu';link=list(base['link']);built=[]
+commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines();old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu';link=list(base['link']);built=[]
 header=e/'source/shim/core/libraries/kernel/threads.h';header.parent.mkdir(parents=True);shutil.copy2(M/'shim/core/libraries/kernel/threads.h',header)
 with(e/'build.log').open('w')as log:
  for name in ['avplayer_state','avplayer_source']:

@@ -1,18 +1,18 @@
 [
   "cmake",
   "-S",
-  "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/runtime/sources/fexcore-darwin",
+  "/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/runtime/sources/fexcore-darwin",
   "-B",
-  "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/build/fex",
+  "/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/build/fex",
   "-G",
   "Ninja",
   "-DCMAKE_BUILD_TYPE=Release",
   "-DCMAKE_OSX_ARCHITECTURES=arm64",
   "-DTUNE_CPU=none",
   "-DBUILD_FEXCORE_ONLY=ON",
-  "-DFEXCORE_PROJECT_SOURCE_DIR=/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src",
-  "-DFEXCORE_SMOKE_SOURCE=/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/runtime/probes/fexcore-smoke.cpp",
-  "-DFEXCORE_GUEST_HARNESS_SOURCES=/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src/core/fex/fex_guest_engine.cpp;/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src/core/guest_cpu/fex_guest_cpu.cpp;/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src/core/guest_cpu/hle_call_adapter.cpp;/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src/core/guest_cpu/fex_hle_bridge.cpp;/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/runtime/probes/fexcore-guest-harness.cpp",
+  "-DFEXCORE_PROJECT_SOURCE_DIR=/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src",
+  "-DFEXCORE_SMOKE_SOURCE=/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/runtime/probes/fexcore-smoke.cpp",
+  "-DFEXCORE_GUEST_HARNESS_SOURCES=/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src/core/fex/fex_guest_engine.cpp;/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src/core/guest_cpu/fex_guest_cpu.cpp;/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src/core/guest_cpu/hle_call_adapter.cpp;/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/src/core/guest_cpu/fex_hle_bridge.cpp;/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype/vendor/aether/runtime/probes/fexcore-guest-harness.cpp",
   "-DBUILD_TESTING=OFF",
   "-DBUILD_FEX_LINUX_TESTS=OFF",
   "-DBUILD_THUNKS=OFF",
@@ -27,5 +27,5 @@
   "-DENABLE_FEXCORE_PROFILER=OFF",
   "-DENABLE_CCACHE=OFF",
   "-DCMAKE_DISABLE_FIND_PACKAGE_fmt=TRUE",
-  "-DBB_ARM64_PROTOTYPE_DIR=/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype"
+  "-DBB_ARM64_PROTOTYPE_DIR=/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/arm64-runtime-prototype"
 ]

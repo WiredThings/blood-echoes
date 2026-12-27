@@ -154,7 +154,7 @@
             [
               "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
               "-B",
-              "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/tools/startup_change_journal.py",
+              "/path/to/historical-checkout/experiments/arm64-runtime/tools/startup_change_journal.py",
               "--native-query"
             ],
             [
@@ -192,7 +192,7 @@
             [
               "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
               "-B",
-              "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/tools/startup_change_journal.py",
+              "/path/to/historical-checkout/experiments/arm64-runtime/tools/startup_change_journal.py",
               "--native-query"
             ]
           ],
@@ -217,13 +217,13 @@
             [
               "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
               "-B",
-              "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/tools/startup_change_journal.py",
+              "/path/to/historical-checkout/experiments/arm64-runtime/tools/startup_change_journal.py",
               "--native-query"
             ],
             [
               "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
               "-B",
-              "/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit/experiments/arm64-runtime/tools/startup_change_journal.py",
+              "/path/to/historical-checkout/experiments/arm64-runtime/tools/startup_change_journal.py",
               "--native-query"
             ]
           ],

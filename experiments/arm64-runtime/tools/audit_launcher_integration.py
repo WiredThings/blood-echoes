@@ -3,7 +3,7 @@
 from pathlib import Path
 import argparse,difflib,hashlib,json,re,time
 P=Path('/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype')
-R=Path('/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized')
+R=Path('/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized')
 parser=argparse.ArgumentParser();parser.add_argument('--imports',type=Path);options=parser.parse_args()
 def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 def diff(a,b): return ''.join(difflib.unified_diff(a.read_text(errors='replace').splitlines(True),b.read_text(errors='replace').splitlines(True),fromfile=str(a),tofile=str(b),n=2))

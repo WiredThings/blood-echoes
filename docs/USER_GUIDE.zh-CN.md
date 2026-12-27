@@ -1,29 +1,14 @@
-# Blood Echoes 0.2.41 使用指南
+# Blood Echoes 0.2.64 使用指南
 
-[English](USER_GUIDE.md) · [项目首页](../README.zh-CN.md) · [分支工作与第三方来源](THIRD_PARTY_CHANGES.md)
+[English](USER_GUIDE.md) · [项目首页](../README.zh-CN.md)
 
-本指南对应 WiredThings 分支 **0.2.41预览版**。
-[下载完整安装包](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.41)。
-旧上游指南中的后端、硬件测试和默认值不一定适用于此版本。
+## 安装与启动
 
-## 环境与安装
+**0.2.64 要求 Apple Silicon 和 macOS 27 或更新版本。** FEX 默认在本机翻译游戏代码，启动器、CPU 宿主和独立 Metal 渲染器均以 ARM64 运行，无需 Rosetta。macOS 26 用户请保留 [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) 和原来的 Rosetta 环境。
 
-- **Apple Silicon Mac、macOS 26 或更新版本、Rosetta 2**。
-  启动器是 ARM64；游戏代码经 Rosetta 运行。受支持的 macOS 27+ 安装包采用独立 ARM64 Metal 宿主，macOS 26 保留旧的 x86 路径。
-  本分支主要在基础款 M4 Mac mini（10 核 GPU、16 GB 内存）验证，不能据此保证其他机型帧率。
-- 自行准备的解密《血源诅咒》文件，且**已经合并 1.09 更新**。
-- 安装包自带 Python 和运行库，游玩无需 Xcode、Homebrew 或自行编译。
+请自行准备已解密并合并 **1.09** 更新的游戏目录。安装包内含 Python 和运行库。请在 Xcode 中安装 Metal Toolchain，供本机编译 Metal 库。可选的 bbcpu 后端还需要 Xcode 编译器和 SDK。建议先使用 FEX。
 
-解压 `Blood-Echoes-0.2.41-macOS.zip`，把 **Blood Echoes.app** 放进“应用程序”后打开。
-应用使用临时签名，未经 Apple 公证；若被拦截，可到“系统设置 → 隐私与安全性”对该应用选择“仍要打开”。
-Rosetta 可通过 macOS 提示安装，也可在终端执行：
-
-```sh
-softwareupdate --install-rosetta --agree-to-license
-```
-
-更新时先退出游戏和启动器，再替换**整个 App**。存档和设置在应用外，会保留；
-尝试新版本前可先备份重要进度。
+下载 macOS ZIP 并核验校验和，解压后将应用移入“应用程序”。应用使用本机临时签名，未经 Apple 公证。升级前请备份存档。
 
 ## 准备游戏目录
 
@@ -168,10 +153,7 @@ MetalFX 的重建、速度图和场景复制有额外开销，降低输入分辨
 会增加 GPU 工作和辅助纹理。走这条路线时，关闭“动态模糊”仍保留速度图生成，并绕过已识别的最终模糊通道；
 不支持的绘制使用保守回退，未保证所有场景的时域效果。更改后需重启游戏。
 
-“**Metal**”为默认后端；“**Vulkan（兼容模式）**”保留 ARM64 渲染器／KosmicKrisp 路径，
-使用独立缓存和 FSR 3.1／TAA 选项。切换后端不转换存档。
-HDR、RCAS／锐度、后台预上传和 Vulkan 验证层只在 Vulkan 下显示，原设置会保留。
-Metal 的“**垂直同步／不同步**”对应实际呈现行为；旧 Mailbox／Immediate 名称不代表两种不同的 Metal 队列实现。
+本版使用 Metal。Vulkan 选项仅适用于旧版。
 
 “帧率上限”填 0 表示**不再额外限帧**，不是最高 120 Hz；
 选定的 30／60／90／解锁帧率补丁和呈现同步仍会影响实际帧率。
@@ -279,19 +261,16 @@ XML 保留作者信息，但“数据库中存在”不等于“本机已启用�
 | 开过性能分析后变慢 | 正常游玩关闭 GPU 计时和帧统计；详细诊断自身会影响帧率 |
 | 高内存、爆音或闪退 | 避免同时启动两份游戏；保留日志并反馈场景和运行时长。尚未宣称爆音／长时间运行问题已修复 |
 | 完整 App 提示选源码目录 | 启动器设置中选择内置引擎；若缺文件，重新解压完整 ZIP |
-| 帮助菜单打开了旧页面 | 更新至 0.2.41；帮助和关于入口已指向本分支，中文界面打开中文指南 |
+| 帮助菜单打开了旧页面 | 更新至 0.2.64；帮助和关于入口已指向本分支，中文界面打开中文指南 |
 
 请在[本分支 Issues](https://github.com/WiredThings/blood-echoes/issues)提供：
 App 版本、Mac／内存、macOS、后端、输出与场景渲染尺寸／预设、特效、位置和相关日志片段。
 可隐去私人路径，不要上传游戏文件或存档。公开包不包含本机 benchmark／分析脚本，运行时诊断按需开启。
 
-构建源码见 [SOURCE.md](release/SOURCE.md)、[构建指南](release/BUILD-OPTIMIZED.md)及[第三方来源](THIRD_PARTY_CHANGES.md)。
-0.2.41 标签和源码包保留为构建快照；当前分支文档可以包含后续勘误，不会因此改变已有安装包。
+构建源码见 [SOURCE.md](release/SOURCE.md)、[构建指南](release/BUILD-ARM64.md)及[第三方来源](THIRD_PARTY_CHANGES.md)。
+0.2.64 标签和源码包保留为构建快照；当前分支文档可以包含后续勘误，不会因此改变已有安装包。
 
 更名说明：Blood Echoes 原名 Bloodborne Optimized。应用名和仓库名已更新，
 Bundle ID、偏好设置域及原有存档／数据路径保持不变，无需迁移。
 
 “关于”窗口的版本括号显示对应源码的 Git 短提交号；系统内部的数字构建号单独保留。GitHub 下载请选择 Latest，历史包保留为 Pre-release。
-
-0.2.50 的“ARM64 渲染宿主”在支持时默认开启，关闭即可返回旧的进程内 Metal 路径。
-游戏仍需要 Rosetta，存档路径、语言选择和缓存容量保持不变。

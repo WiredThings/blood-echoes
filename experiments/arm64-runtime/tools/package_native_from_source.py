@@ -108,12 +108,17 @@ def input_contract(*, repository, native_source, build_root, renderer_build,
     for role,path in products.items():
         need(run('/usr/bin/lipo','-archs',path).strip()==b'arm64', 'thin ARM64 normal product required: '+role)
     from warm_archive_manifest import resolve_gpu_identity
-    for role in ('cpu','gpu','worker','module'):
+    static = cache_values(renderer/'CMakeCache.txt').get('BB_BUILD_DETACHED_PSO_COMPILER') == 'ON'
+    if static:
+        from gpu_candidate_identity import detached_pso_edges, detached_module_edges
+        detached_pso_edges(products['worker'])
+        detached_module_edges(products['module'])
+    for role in (('cpu','gpu') if static else ('cpu','gpu','worker','module')):
         edge=resolve_gpu_identity(products[role],root)
         need(edge['library']==str(products['library']) and edge['library_sha256']==sha(products['library']), 'normal product uses another renderer: '+role)
     info=shell_info(shell,revision,version)
     run('/usr/bin/codesign','--verify','--deep','--strict',shell)
-    return dict(repo=repo,source=source,root=root,renderer=renderer,cpu_build=cpu,shell=shell,
+    return dict(repo=repo,source=source,root=root,renderer=renderer,static=static,cpu_build=cpu,shell=shell,
                 target=target,products=products,layout=layout,info=info,native_source=identity,
                 source_sha256={str(p):sha(p) for p in (*products.values(),layout_receipt)})
 
@@ -187,7 +192,11 @@ def _assemble(*,repository,native_source,build_root,renderer_build,cpu_build,
     def rewrite_worker(copied,old_library,final_library):
         need(Path(old_library)==source_lib and Path(final_library)==gpu_lib, 'worker renderer binding changed')
         gpu_copy.copy(originals[copied.name],copied);gpu_copy.sign_copied()
-    candidate=prepare_inputs(engine,component_input,gpu_lib,rewrite=rewrite_worker,admission_root=c['root'])
+    if c['static']:
+        from release_components import static_inputs
+        candidate, domains, abi = static_inputs(c, engine, gpu_lib, gpu_copy)
+    else:
+        candidate=prepare_inputs(engine,component_input,gpu_lib,rewrite=rewrite_worker,admission_root=c['root'])
     # Relocator's last signing pass is complete before replacing its temporary
     # GPU-main file by the original wrapper's relative executable alias.
     gpu=create_native_gpu_bundle(engine,gpu_main,version=version)
@@ -204,13 +213,25 @@ def _assemble(*,repository,native_source,build_root,renderer_build,cpu_build,
         frozen_runtime={name:sha(engine/name) for name in ROLE_PATHS})
     from fex_component import declaration
     dependencies={str(path.relative_to(engine)):sha(path) for path in cpu_copy.machos if path.parent==engine/'deps-metal-arm64/lib'}
-    fex=declaration(engine,dependencies);write(engine/'FEX-COMPONENT.json',fex)
+    fex=declaration(engine,dependencies)
+    if c['static']:
+        from build_pso_compilation_contract import writer_compatible_identity
+        from gpu_candidate_identity import MODULE_STATIC_LINKAGE, PSO_STATIC_LINKAGE
+        native.update(module_worker_linkage=MODULE_STATIC_LINKAGE, pso_worker_linkage=PSO_STATIC_LINKAGE)
+        fex['host_export_contract']=dict(schema=1,kind='normal-host-export-compatibility-v1',
+            host_library_sha256=sha(host), compilation_domain=writer_compatible_identity(domains['host'],abi))
+    write(engine/'FEX-COMPONENT.json',fex)
     native.update(fex_preparation='auto',fex_component_sha256=sha(engine/'FEX-COMPONENT.json'))
     native['frozen_runtime'].update({fex['scanner']['path']:fex['scanner']['sha256'],**dependencies})
+    if c['static']:
+        from release_components import add_cpu
+        add_cpu(c, engine, native, work, search)
     write(engine/'NATIVE-METAL.json',native)
     with packaging_capabilities(engine,scratch_parent=work) as caps:
         component=finalize_inputs(engine,candidate,admission_root=c['root'],runtime_profile=caps,production=True)
         load_component(engine,runtime_profile=caps)
+    if component.get('catalogue_scoped_source_schema')==1:
+        local['catalogue_scoped_source_schema']=1
     local.update(final_component_verified=True,default_game_pso_preparation=True)
     write(engine/'ARM64-LOCAL-PREPARATION.json',local)
     # bundle() validates only true code identities, without constructing game data.
@@ -301,6 +322,9 @@ def build_manifest_arguments(manifest, *, output, search_dirs=()):
            'worker':root/'renderer/game-pso-preparer','module':root/'renderer/game-module-preparer',
            'metadata':root/'renderer/metadata-layout','cpu':root/'cpu/Bin/bb-game-arm64',
            'net':root/'net/libbbnet.dylib','scanner':root/'scanner/bbcpu-scan'}
+    if 'secondary' in artifacts or (root/'renderer/CMakeCache.txt').is_file() and cache_values(root/'renderer/CMakeCache.txt').get('BB_BUILD_DETACHED_PSO_COMPILER')=='ON':
+        roles.update(secondary=root/'bbcpu/bb-game-bbcpu',generator=root/'bbcpu/bbrecomp',
+            secondary_scanner=root/'bbcpu/bbcpu-scan',abi=root/'bbcpu/bbcpu-abi-identity.json')
     need(isinstance(artifacts,dict) and set(artifacts)==set(roles), 'normal build artifact roles mismatch')
     for role,expected in roles.items():
         row=artifacts[role]

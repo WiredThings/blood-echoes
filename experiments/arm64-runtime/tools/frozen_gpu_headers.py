@@ -7,7 +7,7 @@ import hashlib,json,subprocess,tarfile,time
 P=Path(__file__).resolve().parents[1]
 REV='f349bd44ed37bc2658ef1327f9e2a1ecba6ef5ef'
 PREFIX='experiments/arm64-runtime/'
-REPO=Path('/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/blood-echoes-arm64-audit')
+REPO=Path('/path/to/historical-checkout')
 def verified_headers():
  out=subprocess.check_output(['git','ls-tree','-r','-z',REV,'--',PREFIX+'src',PREFIX+'vendor/metal_api'],cwd=REPO)
  expected={}

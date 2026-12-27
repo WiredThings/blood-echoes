@@ -5,7 +5,7 @@ All other current private overrides remain from heap-bridge-build.json.
 from pathlib import Path
 import hashlib,json,os,shlex,subprocess
 P=Path(__file__).resolve().parents[1];B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api'
-old='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
 manifest=json.loads((P/'evidence/heap-bridge-build.json').read_text());link=manifest['link'];source='shim/bbport_resource_lifetime.cpp'
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines();compile=next(shlex.split(l)for l in commands if l.startswith(('/usr/bin/c++','/usr/bin/clang++'))and l.endswith('/'+source))
 compile=[x.replace(old,str(M))for x in compile];compile[1:1]=['-I'+str(P/'src')];obj=P/'build/native-bbport_resource_lifetime.o';compile[compile.index('-o')+1]=str(obj);compile[compile.index('-MF')+1]=str(obj.with_suffix('.d'));subprocess.run(compile,cwd=B,check=True)

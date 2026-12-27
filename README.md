@@ -1,46 +1,14 @@
 # Blood Echoes for macOS
 
-[简体中文](README.zh-CN.md) · [Download Latest](https://github.com/WiredThings/blood-echoes/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Changes and third-party credits](docs/THIRD_PARTY_CHANGES.md)
+[简体中文](README.zh-CN.md) · [Download 0.2.64](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.64) · [User guide](docs/USER_GUIDE.md) · [Build from source](docs/release/BUILD-ARM64.md)
 
-The macOS 27+ development build uses an ARM64 FEX game runtime and native Metal host without Rosetta 2. It incrementally prepares local Metal libraries and pipelines; warm starts reuse unchanged preparation and F3 retains session recovery. The latest integration adds cache/texture-range fixes and default-ON vertex math with an OFF control. This remains separate from the Latest Release below. See [reuse rules](experiments/arm64-runtime/docs/ordinary-warm-reuse.zh-CN.md) and [upstream provenance and validation](experiments/arm64-runtime/docs/upstream-refresh-20261030.zh-CN.md).
-
-Large existing caches now use separate preparation deadlines, bounded disk-backed warm-start records, and validated native output handling. Unchanged launches avoid repeating the full module/pipeline pass; first preparation can still take several minutes. See the [startup repair and measured validation](experiments/arm64-runtime/docs/startup-preparation-repair-20261103.zh-CN.md). This development update does not change the published Release.
-
-An isolated development package is also integrating [bloodborne-native's bbcpu](https://github.com/bloodborne-native/bloodborne-recomp) as a separate, selectable CPU backend. It keeps FEX available and builds static ARM64 game code locally, with bbcpu's own translator fallback; it does not bridge static code through FEX. The original launcher and current Metal payload are retained. Local full-game static compilation, registered-code reuse and owned HLE dispatch have passed isolated stationary-scene controls. Broader compatibility and production integration remain open; this is not a published Release or a new default. See the [integration plan](experiments/arm64-runtime/docs/bbcpu-integration.zh-CN.md) and [current fast-path validation and comparison](experiments/arm64-runtime/docs/bbcpu-fastpaths-20261031.zh-CN.md).
-
-The macOS 27+ development installation now enables automatic FEX disk preparation by default: the actual post-patch image feeds the existing scanner/FEX compiler on the user's Mac, and the game demand-loads validated units into its original JIT buffer with its own JIT fallback. Unchanged starts and same-session F3 reuse completed preparation. The fixed short-route comparison showed fewer long frames without a measured footprint increase, but runtime loading still adds startup time; this is not a full-game guarantee. See [integration, measured costs and validation limits](experiments/arm64-runtime/docs/fex-formal-integration-20261102.zh-CN.md). Prepared game code is not distributed. The published Release remains unchanged.
-
-
-A standalone macOS launcher and Bloodborne compatibility runtime with **direct Metal rendering**,
-**temporal MetalFX**, and English, Simplified Chinese and Traditional Chinese launcher interfaces.
-This is the **WiredThings fork** of [DiAvisoo/bbport-mac-optimized](https://github.com/DiAvisoo/bbport-mac-optimized).
-The current build is **0.2.51**. It fixes tessellation stage layouts and adds a default-OFF
-identical-library reuse experiment. The renderer can run in a separate ARM64 process;
-the game itself still uses Rosetta. The earlier 0.2.50 eight-run M4 comparison measured
-about 6% more FPS from the native host; this release does not claim another such gain.
-Save history and optional iCloud Drive syncing remain available. About shows the source
-Git short commit; use the Latest release for the current package.
-
-Version 0.2.36 defaults new configurations to the game's original model detail and warns
-about forced low LOD, which can hide walls or floors. If an existing configuration has
-missing geometry, select **Model detail → As in the game (0)** and restart.
-
-The launcher is native Apple Silicon. The game runs through **Rosetta 2**; supported
-packages run the Metal host natively in a separate ARM64 process. The old renderer
-fallback runs through Rosetta as well. The project builds on bbport/shadPS4 and community renderer
-work; it is not an official FromSoftware/Sony PC release.
-
-The ARM64 Metal host defaults on in supported macOS 27+ packages; macOS 26 retains
-the in-process renderer. Advanced options provide a fallback switch. See the
-[ownership, measurements and build notes](docs/release/ARM64-METAL-EXPERIMENT.md).
-
-The `dev/arm64-runtime-audit` branch contains the [ARM64/FEX source](experiments/arm64-runtime/README.md), including normal [source-build](experiments/arm64-runtime/tools/build_native_source.py) and [packaging](experiments/arm64-runtime/tools/package_native_from_source.py) entry points. Its development package and local installation remain separate from the published Release; current boundaries are recorded in the [integration report](experiments/arm64-runtime/docs/upstream-refresh-20261030.zh-CN.md).
+Blood Echoes runs your own copy of Bloodborne on Apple Silicon. This community fork combines the [optimized launcher](https://github.com/DiAvisoo/bbport-mac-optimized), bbport, shadPS4 and a native Metal renderer. It is unaffiliated with the game publisher.
 
 ## Install and play
 
-Requires **Apple Silicon, macOS 26+, Rosetta 2**, and your own decrypted Bloodborne game files
-with **update 1.09 merged into the base game**. Python and runtime libraries are bundled;
-Xcode, Homebrew and compilation are not required to play.
+**0.2.64 requires Apple Silicon and macOS 27 or later.** The default FEX runtime translates game code on your Mac. The launcher, CPU host and separate Metal renderer run as ARM64 processes without Rosetta. For macOS 26, keep [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) and its Rosetta setup.
+
+Provide your own decrypted game folder with update **1.09** merged. The ZIP includes Python and the runtime libraries. Install the Metal Toolchain in Xcode for local Metal compilation. The optional bbcpu backend also needs the Xcode compiler and SDK. Start with FEX.
 
 1. Download the **macOS.zip** installation package from [Latest Release](https://github.com/WiredThings/blood-echoes/releases/latest).
 2. Extract it and move **Blood Echoes.app** into Applications. Quit the old app before replacing it.
@@ -113,24 +81,9 @@ renaming a folder or editing metadata cannot repair it. This app does not supply
 updates or Chinese text/font assets. See the [guide](docs/USER_GUIDE.md#prepare-the-game-folder)
 for game-file checks and [Chinese support](#chinese-game-text-and-community-patches).
 
-## What this fork adds
+## What happens on launch
 
-| Area | Work on this branch |
-| --- | --- |
-| Languages | Three launcher languages; independent game-language selection; Built-in official Chinese via region unlock; optional community-translation import and integrity checks |
-| Metal backend | Integrates Huax-1839's Metal engine with the existing launcher, runtime, language, resolution and quicksave paths; Vulkan remains a compatibility option |
-| Temporal inputs | Ports IFreemz's game-velocity mirror route to MetalFX; batches eligible velocity draws and preserves velocity generation when motion blur is disabled |
-| Memory | Graphics-ledger budgeting without double-counting no-copy guest memory; GPU-complete retirement, idle staging backing reclamation, allocation-generation tracking and invalid sampled-copy reclamation |
-| GPU address metadata | Two-level GPU address table with matching shader lookup, replacing the fixed 1 GiB flat table |
-| Metal stability | Rejects unusable speculative resource formats and retries on the ordered GPU path; failure-only thread/stack diagnostics |
-| Rendering efficiency | Sampler memoization; safe clear/load discard; direct scene-copy clears; alpha merge; compatible clear batching, copy/tiling, residency and synchronization refinements |
-| Launcher | Up to 35 Metal optimization controls with dependencies and evidence labels; backend-appropriate options; corrected presentation/limit labels; credited macOS icon formatting |
-| Vulkan fallback | Retains earlier imported shader/command-memory fixes and separate caches; Vulkan-specific changes are not presented as Metal optimizations |
-
-The optimized standalone launcher, ultrawide UI management, patch system and quicksave foundation
-come from upstream. The Metal engine, original game patches and imported algorithms retain their
-own authorship. [The provenance table](docs/THIRD_PARTY_CHANGES.md) separates inherited features,
-third-party adaptations and this branch's integration work, with pinned source links.
+First launch prepares local FEX code and Metal libraries. Leave the launcher open between games for history recovery, FEX maintenance and incremental pipeline work. Play has priority. Changed or missing entries may be rebuilt and new scenes can still stutter. Neither game code nor caches are shipped. See the [release notes](docs/release/0.2.64.md).
 
 ## Chinese game text and community patches
 
@@ -181,11 +134,11 @@ and [patch credits](docs/THIRD_PARTY_CHANGES.md#game-language-and-community-patc
 Optimizations preserve the selected resolution/effects and valid cache capacities. Some features
 have their own cost, including velocity textures and optional pipeline archives; memory budgeting
 is not a hard process-RAM limit. First visits can still stutter during asset loading or shader/pipeline
-compilation. The discarded offline-library experiment is not part of this release.
+compilation.
 
 ## Experimental online play
 
-Version 0.2.51 includes an opt-in **Online** section for The Hunter’s Dream, using
+Version 0.2.64 includes an opt-in **Online** section for The Hunter’s Dream, using
 an optional bbnet module on the Metal backend. Website/device sign-in, the in-game server
 announcement and chalice **search → join** were exercised with an isolated client. Message
 write/list/delete was exercised in game; a second client has not verified delivery. Direct
@@ -205,56 +158,13 @@ Save Manager separates live normal saves and active checkpoints from backup hist
 
 ## Build from source
 
-Use an **Apple Silicon Mac running macOS 26+**, Xcode 27+ (or matching Command Line Tools
-with Swift and a macOS 27+ SDK), Apple Silicon [Homebrew](https://brew.sh), Rosetta 2, Git
-and internet access. The build fetches pinned public dependency sources and uses Homebrew
-for native build tools, header packages and Python 3.11. It needs no game files, game mods,
-previous release or installed Bloodborne app. Dependencies are not all vendored in the root
-repository; this is an online source build, not an offline or byte-identical build guarantee.
-
-```sh
-xcode-select --install   # if Xcode / Command Line Tools are not already installed
-softwareupdate --install-rosetta --agree-to-license
-
-git clone --recurse-submodules --branch optimized https://github.com/WiredThings/blood-echoes.git
-cd blood-echoes
-export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-BB_BUILD_JOBS=2 bash tools/macos/build_from_source.sh 0.2.51-source1
-```
-
-The script initializes submodules, builds x86-64 and ARM64 Metal dependencies plus the arm64 Vulkan driver,
-installs pinned SPIRV-Cross/xbyak headers, builds the two Vulkan host architectures,
-Metal renderer, enhanced runtime and optional network module, tests the launcher, and packages a **complete app**
-with both backends, Python and relocated libraries. It applies the ordered Metal adapter patch series
-in order. Compilation is sequential across components, with two jobs inside each build;
-use `BB_BUILD_JOBS=1` on memory-constrained systems. Quit the game before building.
-A first build downloads and compiles substantial dependencies; reserve tens of GiB of disk
-space. It never installs into `/Applications`, launches the game or edits saves/settings.
-
-Outputs:
-
-- `out/source-release-0.2.51-source1/Blood Echoes.app`
-- `dist/Blood-Echoes-0.2.51-source1.zip` (complete Metal + Vulkan app)
-- `dist/blood-echoes-0.2.51-source1-source.tar.gz` (corresponding source/dependencies)
-- `dist/source-build-verification.json` (final packaging/signature/link checks)
-- `dist/source-build-SHA256SUMS.txt` (final app ZIP and source archive hashes)
-
-Build from a clean clone: the packager refuses uncommitted project files. Use a new version
-suffix for another final staging directory. With dependencies already prepared by this
-workflow, use `BB_SKIP_DEPS=1 BB_BUILD_JOBS=2 bash tools/macos/build_from_source.sh 0.2.51-source2`.
-Keep the `.git` directories: GitHub's automatic source ZIP omits submodules, and the Release
-inspection source archive has no Git metadata required by the revision/patch guards.
-The `optimized` branch includes this build entry point and receives subsequent fixes.
-
-For an SDK/linker mismatch, set `SDKROOT` to an installed SDK supported by your active compiler;
-do not mix an old linker with a newer SDK. See [the detailed build guide](docs/release/BUILD-OPTIMIZED.md)
-for individual commands, verification limits and troubleshooting.
+Use the [ARM64 build guide](docs/release/BUILD-ARM64.md). The release source archive and a plain clone include the renderer, both CPU source trees and the online module. No recursive submodule checkout, installed app or game files are required. External development packages are listed in the guide.
 
 ## Source, credits and distribution
 
 - [Source retrieval, pinned dependencies and building](docs/release/SOURCE.md)
 - [Full branch changes and third-party attribution](docs/THIRD_PARTY_CHANGES.md)
-- [0.2.51 release notes](docs/release/0.2.51.md) · [Report a problem](https://github.com/WiredThings/blood-echoes/issues)
+- [0.2.64 release notes](docs/release/0.2.64.md) · [Report a problem](https://github.com/WiredThings/blood-echoes/issues)
 
 Built on **DiAvisoo's optimized launcher, bmy/bbport-mac, deadinside28's bbport, shadPS4,
 Huax-1839, IFreemz, Awakenchan, Wooloomooloo2/Mark Hall**, and the component contributors.

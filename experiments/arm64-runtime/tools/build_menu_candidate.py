@@ -6,7 +6,7 @@ P=Path('/Users/Shared/BloodEchoesDevelopment/arm64-runtime-prototype');B=Path('/
 source='shim/bbport_game_menu.cpp'
 commands=subprocess.check_output(['ninja','-C',str(B),'-t','commands'],text=True).splitlines()
 cmd=next(shlex.split(x)for x in commands if x.startswith(('/usr/bin/c++','/usr/bin/clang++'))and x.endswith('/'+source))
-old='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
 cmd=[x.replace(old,str(M))for x in cmd];obj=P/'build/native-bbport_game_menu.o';cmd[cmd.index('-o')+1]=str(obj);cmd[cmd.index('-MF')+1]=str(obj.with_suffix('.d'))
 subprocess.run(cmd,cwd=B,check=True)
 remote_source='shim/remote/remote_front.cpp'

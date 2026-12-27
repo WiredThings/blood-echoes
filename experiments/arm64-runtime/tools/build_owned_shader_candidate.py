@@ -7,7 +7,7 @@ P=Path(__file__).resolve().parents[1];sys.path.insert(0,str(P/'tools'))
 from qa_build_guard import require_no_games
 from native_observer import NativeObserver
 from qa_memory_policy import MemoryPolicy
-B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api';R='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
+B=Path('/private/tmp/blood-echoes-arm64-metal-20261023/build');M=P/'vendor/metal_api';R='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu'
 require_no_games();e=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else P/'evidence'/('owned-shader-gpu-build-'+str(time.time_ns()));assert e.is_relative_to(P/'evidence');assert not (e/'result.json').exists(),'Do not replace a completed candidate';e.mkdir(exist_ok=len(sys.argv)>1);(P/'evidence/owned-shader-gpu-build-current.json').write_text(json.dumps(dict(evidence=str(e),status='building'))+'\n')
 def sha(f):return hashlib.file_digest(Path(f).open('rb'),'sha256').hexdigest()
 sources={str(f.relative_to(M)):sha(f) for f in M.rglob('*')if f.is_file()and not f.is_symlink() and f.suffix in {'.h','.hpp','.inc','.cpp','.mm','.comp','.frag','.vert'}}

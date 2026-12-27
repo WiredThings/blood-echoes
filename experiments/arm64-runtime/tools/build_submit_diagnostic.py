@@ -21,7 +21,7 @@ sources={'shadps4/video_core/amdgpu/liverpool.cpp':text,'shim/remote/remote_back
 with(e/'build.log').open('w')as log:
  for rel,body in sources.items():
   local=e/Path(rel).name;local.write_text(body);cmd=next(shlex.split(x)for x in commands if x.startswith(('/usr/bin/c++','/usr/bin/clang++'))and x.endswith('/'+rel))
-  old='/Users/k.d./Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu';cmd=[x.replace(old,str(M))for x in cmd];cmd[1:1]=['-I'+str(P/'src'),'-I'+str((M/rel).parent)]
+  old='/path/to/home/Documents/Codex/2026-10-16/https-github-com-loreanxavier-pt-pc/work/bbport-mac-optimized/engines/metal/gpu';cmd=[x.replace(old,str(M))for x in cmd];cmd[1:1]=['-I'+str(P/'src'),'-I'+str((M/rel).parent)]
   obj=e/(Path(rel).stem+'.o');cmd[cmd.index('-o')+1]=str(obj);cmd[cmd.index('-MF')+1]=str(obj.with_suffix('.d'));cmd[-1]=str(local)
   subprocess.run(cmd,cwd=B,stdout=log,stderr=subprocess.STDOUT,check=True)
   indices=[i for i,x in enumerate(link)if x.endswith('/'+rel+'.o')or x.endswith('/native-'+Path(rel).stem+'.o')];assert len(indices)==1,(rel,indices)
