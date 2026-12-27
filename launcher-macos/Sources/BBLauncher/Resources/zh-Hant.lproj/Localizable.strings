@@ -564,7 +564,7 @@
 "This ARM64 runtime currently supports Metal only." = "此 ARM64 執行環境目前僅支援 Metal。";
 
 "Reuse recent DeviceLocal staging blocks" = "重用最近的 DeviceLocal 暫存區塊";
-"Tries recently used DeviceLocal staging blocks first. Capacity and completion fences are unchanged; performance benefit is unconfirmed." = "優先嘗試最近使用的 DeviceLocal 暫存區塊。容量和完成柵欄保持不變，效能收益尚未確認。";
+"Reuses recent GPU staging blocks first so idle blocks can release memory. Capacity and completion checks stay unchanged." = "優先重用最近使用的 GPU 暫存區塊，讓閒置區塊釋放記憶體。容量和 GPU 完成檢查維持不變。";
 
 "The ARM64 runtime is incomplete or has the wrong architecture." = "ARM64 執行環境不完整或元件架構不符。";
 

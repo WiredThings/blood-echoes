@@ -564,7 +564,7 @@
 "This ARM64 runtime currently supports Metal only." = "This ARM64 runtime currently supports Metal only.";
 
 "Reuse recent DeviceLocal staging blocks" = "Reuse recent DeviceLocal staging blocks";
-"Tries recently used DeviceLocal staging blocks first. Capacity and completion fences are unchanged; performance benefit is unconfirmed." = "Tries recently used DeviceLocal staging blocks first. Capacity and completion fences are unchanged; performance benefit is unconfirmed.";
+"Reuses recent GPU staging blocks first so idle blocks can release memory. Capacity and completion checks stay unchanged." = "Reuses recent GPU staging blocks first so idle blocks can release memory. Capacity and completion checks stay unchanged.";
 
 "The ARM64 runtime is incomplete or has the wrong architecture." = "The ARM64 runtime is incomplete or has the wrong architecture.";
 
