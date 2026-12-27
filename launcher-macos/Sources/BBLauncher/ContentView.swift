@@ -128,6 +128,9 @@ struct PlayBar: View {
                         Text(L10n.key(progress.stageKey))
                             .lineLimit(1)
                         Spacer(minLength: 8)
+                        if let count = progress.itemCount {
+                            Text(count).monospacedDigit().fixedSize()
+                        }
                         Text("\(progress.percent)%")
                             .monospacedDigit()
                     }

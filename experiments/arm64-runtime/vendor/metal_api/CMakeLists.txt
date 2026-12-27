@@ -11,6 +11,13 @@ endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# The FEX key binds this library's real bytes. Keep diagnostic source
+# locations useful without embedding the packager's temporary directories.
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    get_filename_component(BB_RUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+    add_compile_options("-ffile-prefix-map=${BB_RUNTIME_ROOT}=arm64-runtime"
+                        "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=generated/metal_api")
+endif()
 if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()

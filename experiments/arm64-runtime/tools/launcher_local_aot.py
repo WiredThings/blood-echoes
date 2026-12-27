@@ -748,6 +748,7 @@ def _idle_run(stage,env,check,save):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         result=dict(schema=1,revision=admitted.native['source_revision'],gpu=[],fex=dict(status='waiting'))
         check();save(result)
+        report = None
         try:
             args,profile=inputs(_idle_view(stage,env,work))
             for i in range(12):
@@ -770,6 +771,15 @@ def _idle_run(stage,env,check,save):
             result['fex']=_idle_fex(profile,cpu,args,env,check)
         except Exception as exc:
             result['fex']=dict(status='deferred',error=type(exc).__name__)
+        if report and result['gpu'][-1]['status']=='prepared' and result['fex']['status'] in ('ready','no-selection'):
+            from cache_retention import reclaim, reclaim_fex
+            for name, action in [('metal_retention',reclaim),('fex_retention',reclaim_fex)]:
+                if name=='fex_retention' and (result['fex']['status']!='ready' or result['fex'].get('batches')):continue
+                check();require_no_games()
+                try:
+                    result[name]=action(profile,report,check)
+                except Exception as exc:
+                    result[name]=dict(status='deferred',error=type(exc).__name__)
         save(result)
         return result
     finally:os.close(lock)

@@ -970,7 +970,7 @@ def prepare(*,project,execution_root,arguments,environment,cohort,options,observ
       caches=[Path(r['cache'])for r in summary.get('cache_inventory_audits',[])],
       component=component,cohort=cohort,check=check,environment=environment,
       selected_renderer=Path(environment['BB_GPU_PROCESS']),backend_root=stage,
-      candidate_manifest={'path':str(manifest),'sha256':summary['manifest_sha256']},**kw(runtime_profile))
+      candidate_manifest={'path':str(manifest),'sha256':summary['manifest_sha256'],'records':summary.get('records')},**kw(runtime_profile))
  prepared_inputs['static_runtime_records']=module_inputs.get('static_variants',{}).get('runtime_records')
  check(force=True)
  summary['automatic_modules']={k:v for k,v in module_inputs.items()if k not in('geometry_resolver','cache_root')}

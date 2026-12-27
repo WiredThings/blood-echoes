@@ -3,6 +3,44 @@ import XCTest
 @testable import BBLauncher
 
 final class LaunchPreparationProgressTests: XCTestCase {
+    func testShaderWorkVisibleWithinNineteenPercent() {
+        var p = LaunchPreparationProgress()
+        p.consume(#"CPU preparation planned: {"backend":"fex"}"#)
+        let history = #"Metal preparation work: {"kind":"shader-history","done":93,"total":285}"#
+        p.consume(phase("candidate-scan"))
+        p.consume(history)
+        XCTAssertNil(p.itemCount)
+        p.consume(phase("module-inputs"))
+        p.consume(history)
+        XCTAssertEqual(p.percent, 19)
+        XCTAssertEqual(p.itemCount, "93 / 285")
+        XCTAssertEqual(p.stageKey, "Checking shader history…")
+        p.consume(#"Metal preparation work: {"kind":"shader-modules","done":130,"total":1663}"#)
+        XCTAssertEqual(p.percent, 19)
+        XCTAssertEqual(p.itemCount, "130 / 1663")
+        p.consume(#"Metal preparation work: {"kind":"shader-modules","done":1664,"total":1663}"#)
+        XCTAssertEqual(p.itemCount, "130 / 1663")
+        p.consume(#"Metal preparation work: {"kind":"shader-modules","done":1300,"total":1663}"#)
+        XCTAssertEqual(p.percent, 20)
+        p.consume(#"Metal preparation phase: {"phase":"module-inputs","event":"end","outcome":"returned"}"#)
+        XCTAssertEqual(p.percent, 21)
+        XCTAssertNil(p.itemCount)
+        p.consume(history)
+        XCTAssertNil(p.itemCount)
+    }
+
+    func testLibraryPassBeforeCollectionKeepsCountsLive() {
+        var p = LaunchPreparationProgress()
+        p.consume(#"CPU preparation planned: {"backend":"fex"}"#)
+        p.consume(phase("complete-pso"))
+        p.consume(#"Metal preparation work: {"kind":"libraries","done":22,"total":22}"#)
+        XCTAssertEqual(p.percent, 22)
+        p.consume(#"Metal preparation work: {"kind":"collect","done":16,"total":2019}"#)
+        XCTAssertEqual(p.percent, 22)
+        XCTAssertEqual(p.itemCount, "16 / 2019")
+        XCTAssertEqual(p.stageKey, "Checking pipeline inputs…")
+    }
+
     func testIncrementalPipelinePhasesAdvanceTheExistingProgressUI() {
         for phase in ["new-pso-keys", "record-pso-keys", "repair-pso-keys"] {
             var progress = LaunchPreparationProgress()

@@ -4,6 +4,13 @@ project(BloodEchoesOnline LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# The FEX key binds this library's real bytes. Keep diagnostic source
+# locations useful without embedding the packager's temporary directories.
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    get_filename_component(BB_RUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+    add_compile_options("-ffile-prefix-map=${BB_RUNTIME_ROOT}=arm64-runtime"
+                        "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=generated/bbnet")
+endif()
 get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(BBNET_VENDOR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/shadps4")
 set(COMMON_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../metal_api")

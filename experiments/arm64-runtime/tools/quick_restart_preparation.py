@@ -31,7 +31,7 @@ NON_GPU_PREPARATION_TOOLS=frozenset(('image_preparation_products.py',
 # miss still uses the current queue. Do not bind its paging/reporting code to
 # already completed GPU work. Unknown tools remain dependencies.
 GPU_DISPATCH_TOOLS=frozenset(('game_pso_queue.py','launcher_game_pso.py',
-    'launcher_local_aot.py','launcher_runtime_profile.py'))
+    'launcher_local_aot.py','launcher_runtime_profile.py','cache_retention.py'))
 # These admitted entry/orchestration files do not compile shader bytes. Bind
 # the required preparation workflow, not their reporting/path/signature code.
 # A change to required stages, input discovery or accepted completion semantics
@@ -174,6 +174,12 @@ REVIEWED_FORMAL_PATH_SCHEDULE_ALIASES={
 # Preserve the previous schedule only for these exact source changes; a
 # later change to required module preparation still changes the proof key.
 REVIEWED_MODULE_ADMISSION_SCHEDULE_ALIASES={
+    # Count-only wrappers yield the original items in order. No changes to
+    # compiler inputs, admission or completion. Keep unrelated edits distinct.
+    ('game_companion_modules.py','70fad602f52c627ae68145392ff638bd345bcfc6decff924568d2adbe5e9b083'):
+    'd82b273ba0708cff7902f89cda62288fe87bde4ba82621254608ef39411ff49b',
+    ('launcher_game_modules.py','8569d32d569ad8413ee9776e9f3b529bc7f446e14a6b68624f3b721e32ef8164'):
+    'f42c2fb987acff3dad0c5114596211552c456daccc68d21dad4668af24188b88',
     ('game_pso_component.py','d9196be64f023e463293860261a3959976784d7da76e308116410743affe5875'):
     '98fa290c48008e191a28d55df3e79a78c8e077f837cef34db1f6256b554e628d',
     ('launcher_game_modules.py','649aa5c299a812780a3d834b9270b9d5b3d3e79d3b299740dfb7c68069748782'):

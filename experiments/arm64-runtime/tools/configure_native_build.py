@@ -101,7 +101,10 @@ def plan(*,source_root,build_dir,generated_dir,dependency_prefixes,renderer_buil
         '-DBB_ARM64_PROTOTYPE_DIR='+str(source),'-DBB_ARM64_GENERATED_DIR='+str(generated),'-DBB_ARM64_RUNTIME_ROOT='+str(runtime),'-DBB_ARM64_DEPENDENCY_INCLUDE_DIRS='+';'.join(renderer['includes']),
         '-DBB_ARM64_SDL_LIBRARY='+renderer['sdl_library'],'-DBB_ARM64_RENDERER_LIBRARY='+renderer['library'],'-DBB_ARM64_CPU_HOST_LIBRARY='+renderer['library'],'-DBB_ARM64_RENDERER_BUILD_DIR='+renderer['build'],'-DBB_ARM64_RENDERER_TARGET=bbgpu','-DBB_ARM64_RENDERER_BUILD_JOBS=1']
     for flag in('BUILD_TESTING','BUILD_FEX_LINUX_TESTS','BUILD_THUNKS','BUILD_FEXCONFIG','ENABLE_GDB_SYMBOLS','ENABLE_LTO','ENABLE_JEMALLOC_GLIBC_ALLOC','ENABLE_OFFLINE_TELEMETRY','ENABLE_VIXL_DISASSEMBLER','ENABLE_VIXL_SIMULATOR','ENABLE_ZYDIS','ENABLE_FEXCORE_PROFILER','ENABLE_CCACHE'):command+=['-D'+flag+'=OFF']
-    command+=['-DCMAKE_DISABLE_FIND_PACKAGE_fmt=TRUE']
+    # Vendored FEX has no separate Git checkout. Do not compile the enclosing
+    # launcher's commit and git-describe text into its runtime archives.
+    # Match the source archive build. The real library bytes stay bound.
+    command+=['-DCMAKE_DISABLE_FIND_PACKAGE_fmt=TRUE','-DOVERRIDE_HASH=','-DOVERRIDE_VERSION=']
     if renderer['deployment_target']:command+=['-DCMAKE_OSX_DEPLOYMENT_TARGET='+renderer['deployment_target']]
     if renderer['sysroot']:command+=['-DCMAKE_OSX_SYSROOT='+renderer['sysroot']]
     return dict(schema=1,source_root=str(source),renderer_source_root=str(renderer_source),build_dir=str(build),generated_dir=str(generated),runtime_root=str(runtime),renderer=renderer,generators=[native,gpu],configure=command,

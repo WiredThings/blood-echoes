@@ -47,7 +47,23 @@ class Domains(unittest.TestCase):
    for name in names:
     previous=functions(old)[name].replace('  from static_variant_inputs import program_marker_equivalent\n','').replace(' from complete_geometry_psos import verify_receipt',' from geometry_packet_admission import verify_receipt').replace(' from complete_geometry_psos import verify_stage_binding',' from geometry_packet_admission import verify_stage_binding')
     actual=current[name]
-    if name=='canonical_packet':actual=actual.replace('same_selected_source(proof,verified)','verified==proof')
+    # Inline the two extracted helpers for comparison. Require their precise
+    # call sites, default byte reader and original validation predicates.
+    if name=='canonical_packet':
+     helper,body=current['_read_module_inputs'].split('\n',1)
+     self.assertEqual(helper,'def _read_module_inputs(packet_path, p, catalog, *, source_products=None, read=checked_bytes):')
+     doc,body=body.split('\n',1)
+     self.assertTrue(doc.strip().startswith('"""') and doc.strip().endswith('"""'))
+     body=body.replace('same_selected_source(proof,verified)','verified==proof')
+     body=body.replace('total=0;held={}','total=0').replace('data,_=read(','data,_=checked_bytes(')
+     body=body.replace(';held[key]=data','').removesuffix(';return held')
+     actual=actual.replace(' _read_module_inputs(packet_path, p, catalog, source_products=source_products)\n return p',body+';return p')
+    if name=='validate_call':
+     actual=actual.replace(',*,read=checked_bytes):','):').replace(' actual,_=read(',' actual,_=checked_bytes(').removesuffix('\n return actual')
+    if name=='stage_input_identity':
+     helper,body=current['_stage_input_identity'].split('\n',1)
+     self.assertEqual(helper,'def _stage_input_identity(unit,stage,static_identity,layout,game_identity,meta,legacy_key=False):')
+     actual=actual.replace(' return _stage_input_identity(unit,stage,static_identity,layout,game_identity,meta,legacy_key)',body)
     if name=='compiler_identity':
      # A new, explicitly witnessed domain is tested by the actual-code/ABI
      # positive/negative matrix. Keep this historical extraction control on

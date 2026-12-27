@@ -49,6 +49,11 @@ class Configuration(unittest.TestCase):
         self.assertIn('-DCMAKE_MAKE_PROGRAM='+str(self.ninja),value['configure'])
         self.assertEqual(value['renderer']['build_tools']['cmake']['sha256'],sha(self.cmake))
         self.assertEqual(value['renderer']['build_tools']['ninja']['sha256'],sha(self.ninja))
+    def test_vendored_fex_does_not_inherit_enclosing_repository_version(self):
+        flags=self.make_plan()['configure']
+        for key in ('OVERRIDE_HASH','OVERRIDE_VERSION'):
+            self.assertEqual([flag for flag in flags if flag.startswith('-D'+key+'=')],['-D'+key+'='])
+
     def test_configured_symlinks_freeze_canonical_entity_without_path_search(self):
         for key,path in(('CMAKE_COMMAND',self.cmake),('CMAKE_MAKE_PROGRAM',self.ninja)):
             link=path.with_name(path.name+'-selected');link.symlink_to(path.name);self.cache[key]=str(link)

@@ -125,6 +125,22 @@ def compiled_partitions(*,commands,dependencies,files,compiler,compiler_informat
   result[role]=dict(identity=digest(proof),objects=len(objects),inputs=len(inputs))
  return result
 
+def staged_prefix(build,cache):
+ """Only the release builder's declared, relocatable dependency installation."""
+ prefix=build.parent/'deps/prefix'
+ if str(prefix) in cache.get('CMAKE_PREFIX_PATH','').split(';') and prefix.resolve()==prefix:
+  return prefix
+
+def dependency_location(token,prefix):
+ # Keep flags, include order, library names and externally installed paths.
+ # Never project arbitrary macro values, even if they look like a path.
+ if prefix is not None:
+  for flag in ('','-I','-L','-isystem'):
+   head=flag+str(prefix)+'/'
+   if token.startswith(head):
+    return flag+'@release-deps/'+token[len(head):]
+ return token
+
 def derive(build,*,receipt,expected_source=None,domain='pipeline'):
  need(domain in('pipeline','module','host'),'known normal code domain required')
  worker={'pipeline':'game-pso-preparer','module':'game-module-preparer','host':None}[domain]
@@ -156,11 +172,12 @@ def derive(build,*,receipt,expected_source=None,domain='pipeline'):
     detached_edges,_=detached_module_edges(render/worker)
     kind=DETACHED_MODULE_DOMAIN
    products=(worker,)
+ prefix=staged_prefix(build,cache)
  def key(p):
   p=Path(p)
   if p.is_relative_to(rt):return '@runtime/'+str(p.relative_to(rt))
   if p.is_relative_to(render):return '@build/'+str(p.relative_to(render))
-  return str(p)
+  return dependency_location(str(p),prefix)
  def normalize(text):
   # CMake embeds absolute source paths inside relative object names as well.
   for old,new in((str(rt),'@runtime'),(str(render),'@build'),(str(build),'@normal-build')):
@@ -180,7 +197,7 @@ def derive(build,*,receipt,expected_source=None,domain='pipeline'):
     header=Path(token.split('=',1)[1])
     if header.is_absolute()and header.is_relative_to(render/'include/video_core/host_shaders'):
      command_files.add(header.resolve(strict=True));token=normalize(token)
-   elif not token.startswith('-D'):token=normalize(token)
+   elif not token.startswith('-D'):token=normalize(dependency_location(token,prefix))
    result.append(token)
   return json.dumps(result,separators=(',',':'))
  actual_link_commands=None
@@ -236,7 +253,9 @@ def derive(build,*,receipt,expected_source=None,domain='pipeline'):
    archived[member.name]=hashlib.sha256(tar.extractfile(member).read()).hexdigest()
  overlay=saved.get('overlay_sha256',{});files={};actual_files={};excluded=[]
  for p in sorted(leaves):
-  need(p.is_file(),'normal pipeline dependency must be regular: '+str(p));actual=sha(p);name=key(p);actual_files[name]=actual
+  need(p.is_file(),'normal pipeline dependency must be regular: '+str(p));actual=sha(p);name=key(p)
+  need(name not in actual_files,'ambiguous normalized compiler input')
+  actual_files[name]=actual
   if p.is_relative_to(rt):
    relative=str(p.relative_to(rt));origin='experiments/arm64-runtime/'+relative
    want=overlay.get(origin,archived.get(origin));need(want==actual,'normal frozen compiler source changed: '+relative)

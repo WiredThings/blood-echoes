@@ -5,6 +5,14 @@ import Foundation
 /// Consumes existing bounded log events; no timer, filesystem polling or runtime IPC.
 struct LaunchPreparationProgress: Equatable {
     private(set) var percent = 0
+    private(set) var itemCount: String?
+    private static let shaderSteps = [
+        "shader-products": "Checking cached shaders…",
+        "shader-sources": "Checking shader sources…",
+        "shader-inventory": "Checking shader inventories…",
+        "shader-history": "Checking shader history…",
+        "shader-modules": "Preparing game shaders…"
+    ]
     private(set) var stageKey = "Preparing game…"
     private(set) var failed = false
     private(set) var finished = false
@@ -54,9 +62,17 @@ struct LaunchPreparationProgress: Equatable {
         if line.hasPrefix("Metal preparation work: "),
            let text = String(line.dropFirst("Metal preparation work: ".count)).data(using: .utf8), text.count <= 4096,
            let work = try? JSONDecoder().decode(GPUWork.self, from: text),
-           ["libraries", "collect", "pipelines"].contains(work.kind),
            (1...4_000_000).contains(work.total), (0...work.total).contains(work.done),
            let activePhase, let milestone = Self.phases[activePhase] {
+            if let label = Self.shaderSteps[work.kind] {
+                guard activePhase == "module-inputs" else { return }
+                // Counts are local to a pass. Only the final module pass advances
+                // the milestone. History and source checks can be skipped.
+                let step = work.kind == "shader-modules" ? (milestone.1 - milestone.0) * work.done / work.total : 0
+                advance(milestone.0 + step, label, count: work)
+                return
+            }
+            guard ["libraries", "collect", "pipelines"].contains(work.kind) else { return }
             var lower = milestone.0
             var upper = milestone.1
             if activePhase == "complete-pso" {
@@ -64,7 +80,10 @@ struct LaunchPreparationProgress: Equatable {
                 else if work.kind == "libraries" { lower = 88; upper = 90 }
                 else { lower = 90 }
             }
-            advance(lower + (upper - lower) * work.done / work.total, milestone.2)
+            // A library pass can finish before collection begins. Keep the
+            // percentage reached so far but show the new pass and its count.
+            let label = work.kind == "collect" ? "Checking pipeline inputs…" : milestone.2
+            advance(lower + (upper - lower) * work.done / work.total, label, count: work)
             return
         }
         if line.hasPrefix("CPU preparation planned: "),
@@ -111,9 +130,11 @@ struct LaunchPreparationProgress: Equatable {
                   let milestone = Self.phases[phase],
                   let event = value["event"] as? String else { return }
             if event == "start" {
+                itemCount = nil
                 activePhase = phase
                 advance(milestone.0, milestone.2)
             } else if event == "end", let outcome = value["outcome"] as? String {
+                if activePhase == phase { activePhase = nil; itemCount = nil }
                 if outcome == "raised" { fail() }
                 else if outcome == "returned" { advance(milestone.1, milestone.2) }
             }
@@ -140,14 +161,16 @@ struct LaunchPreparationProgress: Equatable {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    private mutating func advance(_ value: Int, _ label: String, cpu: Bool = false) {
+    private mutating func advance(_ value: Int, _ label: String, cpu: Bool = false, count: GPUWork? = nil) {
         let adjusted = cpuPlanned && !cpu ? min(25, value / 4) : value
-        guard adjusted >= percent else { return }
-        percent = adjusted
+        guard adjusted >= percent || (activePhase == "complete-pso" && count?.kind == "collect") else { return }
+        itemCount = count.map { "\($0.done) / \($0.total)" }
+        percent = max(percent, adjusted)
         stageKey = label
     }
 
     private mutating func fail() {
+        itemCount = nil
         failed = true
         stageKey = "Preparation failed"
     }

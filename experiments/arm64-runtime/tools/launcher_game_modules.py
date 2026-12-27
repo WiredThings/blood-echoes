@@ -570,7 +570,10 @@ def prepare(static_context,*,project,caches,component,cohort,check=lambda:None,e
    raw=json.dumps(value,sort_keys=True,separators=(',',':'))+'\n';link_bytes+=len(raw.encode());need(link_bytes<=64*1024*1024,'bounded automatic association ledger');stream.write(raw)
   stages_stream=links_path.open('x');recipes_stream=recipes_path.open('x')
   try:
-   for unit in selected_units(caches,gpu=gpu,state_root=state_root,title=catalog['game_identity']['TITLE_ID'],layout=layout,check=check,candidate_manifest=candidate_manifest):
+   from game_companion_modules import progress_items
+   units=selected_units(caches,gpu=gpu,state_root=state_root,title=catalog['game_identity']['TITLE_ID'],layout=layout,check=check,candidate_manifest=candidate_manifest)
+   total=candidate_manifest.get('records') if isinstance(candidate_manifest,dict) else None
+   for unit in progress_items('shader-modules',units,total or 0):
     check();counts['records']+=1;need(counts['records']<=MAX_RECORDS,'automatic module inventory bound')
     if unit['record_type']!='offline-pso-input':gaps[unit['reason']]+=1;continue
     stage_results={};input_ids=[]

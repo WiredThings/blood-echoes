@@ -577,6 +577,10 @@
 "Preparing game resources…" = "正在准备游戏资源…";
 "Indexing game resources…" = "正在建立资源索引…";
 "Checking pipeline inputs…" = "正在检查管线输入…";
+"Checking cached shaders…" = "正在检查着色器缓存…";
+"Checking shader sources…" = "正在核对着色器来源…";
+"Checking shader inventories…" = "正在核对着色器清单…";
+"Checking shader history…" = "正在核对着色器历史…";
 "Preparing game shaders…" = "正在准备游戏着色器…";
 "Saving preparation results…" = "正在保存准备结果…";
 "Starting game…" = "正在启动游戏…";

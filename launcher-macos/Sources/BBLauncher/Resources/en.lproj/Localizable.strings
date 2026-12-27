@@ -577,6 +577,10 @@
 "Preparing game resources…" = "Preparing game resources…";
 "Indexing game resources…" = "Indexing game resources…";
 "Checking pipeline inputs…" = "Checking pipeline inputs…";
+"Checking cached shaders…" = "Checking cached shaders…";
+"Checking shader sources…" = "Checking shader sources…";
+"Checking shader inventories…" = "Checking shader inventories…";
+"Checking shader history…" = "Checking shader history…";
 "Preparing game shaders…" = "Preparing game shaders…";
 "Saving preparation results…" = "Saving preparation results…";
 "Starting game…" = "Starting game…";

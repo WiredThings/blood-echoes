@@ -15,7 +15,7 @@ TOOLS=('fex_component.py','fex_launch.py','fex_container.py','cpu_code_map.py','
        'game_module_inputs.py','static_variant_inputs.py','launcher_static_variants.py','static_variant_store.py','fetch_projection_inputs.py','owned_geometry_inputs.py',
        'game_pso_geometry_adapter.py','geometry_packet_admission.py','complete_geometry_psos.py','run_game_module_contracts.py','game_module_admission.py',
        'prepare_fetch_capture_receipt.py','run_owned_geometry_contracts.py','launcher_source_view.py',
-       'game_companion_modules.py','prepare_module_metadata.py','quick_restart_preparation.py','launcher_runtime_profile.py')
+       'cache_retention.py','game_companion_modules.py','prepare_module_metadata.py','quick_restart_preparation.py','launcher_runtime_profile.py')
 SUPPORT={'vendor/blood_echoes/loader/prepare.py':'scripts/prepare.py',
          'vendor/blood_echoes/loader/game_check.py':'scripts/game_check.py'}
 LEGACY_RENDER_LOG='        echo "Metal: direct Metal API, ARM64 host, Rosetta game, shared no-copy buffers"\n'

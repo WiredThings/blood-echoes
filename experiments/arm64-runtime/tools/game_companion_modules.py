@@ -11,6 +11,23 @@ from game_pso_owned_audit import checked_bytes,metadata_sections
 from prepare_game_psos import new_bytes
 from startup_change_journal import query,unchanged
 
+def progress_items(kind,items,total=None):
+ """Report completed items, including skipped candidates. Never scan for a total."""
+ if total is None:total=len(items)
+ if not total:
+  yield from items
+  return
+ def emit(done):
+  try:print('Metal preparation work: '+json.dumps(dict(kind=kind,done=done,total=total)),flush=True)
+  except (OSError,ValueError):pass
+ emit(0)
+ last=time.monotonic()
+ for done,item in enumerate(items,1):
+  yield item
+  now=time.monotonic()
+  if done==total or now-last>=0.75:
+   emit(done);last=now
+
 MAX_TARGET_SPECS=64
 MAX_SHARED_PRODUCT_CASES=512
 MAX_SHARED_PRODUCT_HISTORIES=16
@@ -497,7 +514,7 @@ def _register_legacy_source_hints(gpu,current_root,registry,counts,check):
    if path.is_file():
     need(len(candidates)<SOURCE_ROOT_LIMIT,'bounded source index roots');candidates[str(path)]=files.get(str(path),{})
   files=state['files']=candidates;state['layout']=_stamp(auto);_registry_changed(registry)
- for name,registered in list(files.items()):
+ for name,registered in progress_items('shader-inventory',list(files.items())):
   check();path=Path(name)
   try:
    root=directory(path.parent);stamp=_stamp(path)
@@ -551,7 +568,7 @@ def _peer_source_candidates(*,registry_context,context,gpu,root,profiles,targets
  registry_root,registry,_=registry_context;_register_legacy_source_hints(gpu,root,registry,counts,check)
  current=_source_receipt(directory(Path(context['capture_root'])))
  routes=collections.defaultdict(dict)
- for histories in registry['inventories'].values():
+ for histories in progress_items('shader-history',registry['inventories'].values()):
   for name,saved in histories.items():
    try:
     source=_source_receipt(directory(Path(name)))
@@ -559,7 +576,7 @@ def _peer_source_candidates(*,registry_context,context,gpu,root,profiles,targets
     identity=saved['source_identity'];key=tuple(identity[k]for k in('source_game_sha256','source_producer_compiler_sha256','source_abi_sha256','profile_canonical_sha256'))
     routes[key][source['receipt_sha256']]=(source,saved)
    except(OSError,ValueError,KeyError,TypeError):continue
- for key,target in targets.items():
+ for key,target in progress_items('shader-history',targets.items()):
   if not target:continue
   for hint in registry['source_products'].get(digest(list(key)),[])[:64]:
    check()
@@ -593,7 +610,7 @@ def _source_inventories(*,context,gpu,root,component,identity,cohort,nonce,profi
  try:
   # Already carried sources are independent of the original capture root.
   # Facts are still only candidates; each request gets current native replay.
-  for saved in list(registry['owned_sources'].values()):
+  for saved in progress_items('shader-sources',list(registry['owned_sources'].values())):
    check()
    try:
     if saved['profile_sha256']not in profiles:continue
@@ -608,7 +625,7 @@ def _source_inventories(*,context,gpu,root,component,identity,cohort,nonce,profi
   roots=_source_roots(gpu,registry,counts,check)
   # Newest receipts are only a preference, never a ready-product search.
   sources=sorted(roots.values(),key=lambda row:row['receipt_stamp'][-2],reverse=True)
-  for source in sources:
+  for source in progress_items('shader-inventory',sources):
    check()
    try:
     oldroot=directory(Path(source['path']))
@@ -795,7 +812,7 @@ def compatible_products(*,registry_context,context,gpu,root,component,cohort,non
  """Same witnessed compiler/ABI and complete CURRENT targets, original outputs."""
  if compiler_contract(component)is None:return{}
  _,registry,_=registry_context;candidates=dict(companions={},companion_required_index={},companion_required_index_schema=1)
- for key in targets:
+ for key in progress_items('shader-products',targets):
   rows=registry['products'].get(digest(list(key)),[])
   if not isinstance(rows,list):continue
   for row in rows[:64]:
