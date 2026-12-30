@@ -294,6 +294,7 @@ final class LauncherModel: ObservableObject {
     var canRequestPlay: Bool { canPlay && pendingPlay == nil }
 
     var statusText: String {
+        if saveBusy { return saveStatus }
         if pendingPlay != nil && modPreparationPending { return L10n.key("Preparing game…") }
         if uiModBusy { return L10n.key("Checking or updating UI files…") }
         if uiModStatus.blocksPlay { return uiModStatus.message }
@@ -307,6 +308,7 @@ final class LauncherModel: ObservableObject {
             if !gameCheck.allowsPlay {
                 return checkingGameFolder != nil ? L10n.key("Checking game folder…") : L10n.key("Choose the game folder")
             }
+            if !canRequestPlay { return L10n.key("Checking launch requirements…") }
             return L10n.key("Ready")
         case .running:
             if let progress = launchPreparation, !progress.finished {

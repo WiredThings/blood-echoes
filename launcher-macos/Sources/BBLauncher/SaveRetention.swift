@@ -80,7 +80,7 @@ extension SaveStore {
 
     /// Caller holds the exclusive session lock. Never called by F2/F3 during play.
     /// All survivors and deletion candidates are verified before any deletion.
-    func pruneHistory(dryRun: Bool = false) throws -> SaveCleanup {
+    func pruneHistory(dryRun: Bool = false, onlyIfOverLimit: Bool = false) throws -> SaveCleanup {
         let fm = FileManager.default
         let quick = user.appendingPathComponent("quicksaves")
         if fm.fileExists(atPath: quick.path), let enumerator = fm.enumerator(at: quick, includingPropertiesForKeys: nil) {
@@ -88,10 +88,8 @@ extension SaveStore {
                 throw OnlineError(message: L10n.key("Save recovery needs attention; backups were preserved."))
             }
         }
-        let normal = user.appendingPathComponent("savedata")
-        guard fm.fileExists(atPath: normal.path), !(try Self.normalInventory(normal).files).isEmpty else { return SaveCleanup() }
         let checkpoints = try checkpoints()
-        for active in checkpoints where active.current { _ = try verifiedCheckpoint(active) }
+        var history = [QuickCheckpoint]()
         var candidates = [URL]()
         for title in Set(checkpoints.map(\.title)) {
             guard !checkpoints.contains(where: { $0.title == title && !$0.beforeRestore }) || checkpoints.contains(where: { $0.title == title && $0.current }) else {
@@ -99,13 +97,20 @@ extension SaveStore {
             }
             for before in [false, true] {
                 let old = checkpoints.filter { $0.title == title && !$0.current && !$0.kept && $0.beforeRestore == before }
-                for checkpoint in old { _ = try verifiedCheckpoint(checkpoint) }
+                history.append(contentsOf: old)
                 candidates += try old.dropFirst(3).map { try checkpointFolder($0) }
             }
         }
         let archives = try backups().filter { Self.automatic($0) && $0.kept != true }
-        for record in archives { _ = try verify(record) }
         candidates += try archives.dropFirst(5).map { try backupFolder($0) }
+        // The automatic pass has no work within the limits. Manual checks and
+        // any pass that could delete data still verify the entire set first.
+        if onlyIfOverLimit && candidates.isEmpty { return SaveCleanup() }
+        let normal = user.appendingPathComponent("savedata")
+        guard fm.fileExists(atPath: normal.path), !(try Self.normalInventory(normal).files).isEmpty else { return SaveCleanup() }
+        for active in checkpoints where active.current { _ = try verifiedCheckpoint(active) }
+        for checkpoint in history { _ = try verifiedCheckpoint(checkpoint) }
+        for record in archives { _ = try verify(record) }
         var result = SaveCleanup()
         for folder in candidates {
             if fm.fileExists(atPath: folder.appendingPathComponent(".keep").path) { continue }

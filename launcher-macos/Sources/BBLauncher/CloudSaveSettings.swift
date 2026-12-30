@@ -24,8 +24,8 @@ extension LauncherModel {
         let store = saveStore
         let cloud = CloudSaves(store: store, root: cloudSaveRoot)
         var outcome: Result<CloudSaveResult, Error>?
-        cloudSaveStatus = L10n.key("Checking iCloud saves…")
-        runSaveOperation({ outcome = Result { try store.locked { try cloud.synchronize(choice: choice) } } },
+        cloudSaveStatus = ""
+        runSaveOperation(status: L10n.key("Checking iCloud saves…"), { outcome = Result { try store.locked { try cloud.synchronize(choice: choice) } } },
                          selectionChanged: { [weak self] in
             self?.cloudSaveStatus = ""
             self?.cloudSaveConflicts = []

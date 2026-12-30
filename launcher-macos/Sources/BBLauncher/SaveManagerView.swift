@@ -9,19 +9,21 @@ extension LauncherModel {
         return SaveStore(user: userFolderURL, directory: dataURL.appendingPathComponent("save-backups/" + key))
     }
 
-    func runSaveOperation(_ operation: @escaping () throws -> Void,
+    func runSaveOperation(status: String = L10n.key("Working with saves…"), fullCheck: Bool = false,
+                          _ operation: @escaping () throws -> Void,
                           selectionChanged: (() -> Void)? = nil, then: (() -> Void)? = nil) {
         guard !isRunning, !saveBusy else { return }
         invalidatePendingPlaySaves()
         saveRefreshID = UUID(); saveRefreshing = false
-        saveBusy = true; saveStatus = L10n.key("Working with saves…")
+        saveBusy = true; saveStatus = status
         let store = saveStore
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        // Play is disabled until this finishes, including on a cold boot.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try operation() }
             // Retention failures never turn a committed backup/restore into a
             // reported failure or cancel a game launch. Preserve and show them.
             let cleanup: Result<SaveCleanup, Error>?
-            if case .success = result { cleanup = Result { try store.locked { try store.pruneHistory() } } }
+            if case .success = result { cleanup = Result { try store.locked { try store.pruneHistory(onlyIfOverLimit: !fullCheck) } } }
             else { cleanup = nil }
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -38,7 +40,7 @@ extension LauncherModel {
                 }
                 switch result {
                 case .success:
-                    self.saveStatus = L10n.key("Saves verified")
+                    self.saveStatus = L10n.key("Save operation completed")
                     if let cleanup {
                         switch cleanup {
                         case .success(let value):
@@ -46,8 +48,9 @@ extension LauncherModel {
                         case .failure(let error): self.saveCleanupStatus = error.localizedDescription
                         }
                     }
-                    self.refreshSaveBackups()
                     then?()
+                    // A chained save operation will refresh once it finishes.
+                    if !self.saveBusy && !self.isRunning { self.refreshSaveBackups() }
                     self.resumePendingPlayAfterSave(succeeded: true)
                 case .failure(let error):
                     self.saveStatus = error.localizedDescription
@@ -57,7 +60,7 @@ extension LauncherModel {
         }
     }
 
-    func cleanSaveHistory() { runSaveOperation({}) }
+    func cleanSaveHistory() { runSaveOperation(fullCheck: true, {}) }
 
     func keepCheckpoint(_ checkpoint: QuickCheckpoint, _ keep: Bool) {
         let store = saveStore

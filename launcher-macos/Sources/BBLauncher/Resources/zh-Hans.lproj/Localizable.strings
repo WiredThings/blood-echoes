@@ -441,7 +441,10 @@
 "Choose a savedata folder" = "选择 savedata 存档目录";
 "Choose an export folder" = "选择导出目录";
 "Working with saves…" = "正在处理存档…";
-"Saves verified" = "存档处理完成并已校验";
+"Save operation completed" = "存档处理完成";
+"Checking launch requirements…" = "正在检查启动条件…";
+"Play will be available when the save operation finishes." = "正在保护存档，处理期间暂时无法启动游戏。";
+"iCloud unavailable (4355). Check your Apple Account and network. Local saves are safe." = "无法访问 iCloud（4355），请检查 Apple 账户和网络。本机存档已保留。";
 "Close the game before managing saves." = "请先退出游戏再管理存档。";
 "Invalid save backup." = "存档备份无效。";
 "Backup verification failed; current saves were not changed." = "备份校验失败，当前存档未被替换。";

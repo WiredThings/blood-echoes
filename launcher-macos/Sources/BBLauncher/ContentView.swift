@@ -120,7 +120,11 @@ struct PlayBar: View {
                     Text(model.statusText)
                         .lineLimit(2)
                 } icon: {
-                    statusIcon
+                    if model.saveBusy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        statusIcon
+                    }
                 }
                 .font(.headline)
                 if let progress = model.launchPreparation, !progress.finished {
@@ -185,6 +189,10 @@ struct PlayBar: View {
     }
 
     private var detail: String {
+        if model.saveBusy { return L10n.key("Play will be available when the save operation finishes.") }
+        if model.state == .idle && model.prefs.cloudSaves && !model.cloudSaveStatus.isEmpty {
+            return model.cloudSaveStatus
+        }
         switch model.state {
         case .running where model.job == .update, .stopping where model.job == .update:
             return L10n.key("Fetching from GitHub and rebuilding what changed. A new graphics driver takes longest.")

@@ -2,6 +2,29 @@ import XCTest
 @testable import BBLauncher
 
 final class SaveRetentionTests: XCTestCase {
+    func testAutomaticPassSkipsFullReadWithinLimitButChecksBeforeAnyDeletion() throws {
+        try SaveStoreTests().fixture { store, _ in
+            let live = store.user.appendingPathComponent("savedata/1/CUSA00207/SPRJ0005/userdata0000")
+            var records = [SaveBackup]()
+            for n in 1...5 {
+                try Data("progress \(n)".utf8).write(to: live)
+                records.append(try store.backup(label: "Before restore"))
+            }
+            let damaged = try store.verify(records[0]).appendingPathComponent("savedata/1/CUSA00207/SPRJ0005/userdata0000")
+            try Data("damaged".utf8).write(to: damaged)
+            XCTAssertEqual(try store.locked { try store.pruneHistory(onlyIfOverLimit: true) }.items, 0)
+            XCTAssertThrowsError(try store.locked { try store.pruneHistory() })
+            try Data("progress 6".utf8).write(to: live)
+            _ = try store.backup(label: "Before restore")
+            XCTAssertThrowsError(try store.locked { try store.pruneHistory(onlyIfOverLimit: true) })
+            XCTAssertEqual(try store.backups().count, 6)
+            try Data("progress 1".utf8).write(to: damaged)
+            XCTAssertEqual(try store.locked { try store.pruneHistory(onlyIfOverLimit: true) }.items, 1)
+            XCTAssertEqual(try store.backups().count, 5)
+            XCTAssertEqual(try Data(contentsOf: live), Data("progress 6".utf8))
+        }
+    }
+
     func testThreePerHistoryKindPlusActiveAndPinnedArePreserved() throws {
         try SaveStoreTests().fixture { store, _ in
             for _ in 0..<9 { try store.seedCheckpoint() }

@@ -61,7 +61,13 @@ struct CloudSaves: Sendable {
             guard value.isRegularFile == true else { continue }
             guard value.isUbiquitousItem == true else { pending = true; continue }
             cloudFiles += 1
-            if let error = value.ubiquitousItemUploadingError ?? value.ubiquitousItemDownloadingError { return .failed(error.localizedDescription) }
+            if let error = value.ubiquitousItemUploadingError ?? value.ubiquitousItemDownloadingError {
+                let ns = error as NSError
+                if ns.domain == NSCocoaErrorDomain && ns.code == NSUbiquitousFileUbiquityServerNotAvailable {
+                    return .failed(L10n.key("iCloud unavailable (4355). Check your Apple Account and network. Local saves are safe."))
+                }
+                return .failed(error.localizedDescription)
+            }
             if value.ubiquitousItemIsUploaded != true { pending = true }
         }
         return cloudFiles == 0 ? .local : pending ? .queued : .uploaded
@@ -170,16 +176,16 @@ struct CloudSaves: Sendable {
         guard urls.count <= 64 else { throw fail("Too many iCloud save devices. Local saves were preserved.") }
         let heads = try urls.map { try read($0) }
         let live = store.user.appendingPathComponent("savedata")
-        var files: [String: String]?
-        if try store.currentGameSave() != nil { files = try SaveStore.normalInventory(live).files }
+        let local = try store.currentGameSave() == nil ? nil : SaveStore.normalInventory(live)
+        var files = local?.files
         let localDigest = files.map(Self.digest)
         let changed = localDigest != state.digest
         var localClock = state.clock
         let ownRevision = max(state.clock[state.device, default: 0], heads.first(where: { $0.id == state.device })?.clock[state.device, default: 0] ?? 0)
         if changed && files != nil { localClock[state.device] = ownRevision + 1 }
         var candidates = heads
-        if let files {
-            candidates.append(CloudSaveVersion(version: 1, id: state.device, deviceName: L10n.key("This Mac (current saves)"), created: Date(), clock: localClock, files: files, bytes: try SaveStore.normalInventory(live).bytes))
+        if let local {
+            candidates.append(CloudSaveVersion(version: 1, id: state.device, deviceName: L10n.key("This Mac (current saves)"), created: Date(), clock: localClock, files: local.files, bytes: local.bytes))
         }
         let frontier = candidates.filter { item in !candidates.contains { Self.dominates($0.clock, item.clock) } }
         let conflicts = Set(frontier.map(\.digest)).count > 1

@@ -441,7 +441,10 @@
 "Choose a savedata folder" = "Choose a savedata folder";
 "Choose an export folder" = "Choose an export folder";
 "Working with saves…" = "Working with saves…";
-"Saves verified" = "Saves verified";
+"Save operation completed" = "Save operation completed";
+"Checking launch requirements…" = "Checking launch requirements…";
+"Play will be available when the save operation finishes." = "Play will be available when the save operation finishes.";
+"iCloud unavailable (4355). Check your Apple Account and network. Local saves are safe." = "iCloud unavailable (4355). Check your Apple Account and network. Local saves are safe.";
 "Close the game before managing saves." = "Close the game before managing saves.";
 "Invalid save backup." = "Invalid save backup.";
 "Backup verification failed; current saves were not changed." = "Backup verification failed; current saves were not changed.";
