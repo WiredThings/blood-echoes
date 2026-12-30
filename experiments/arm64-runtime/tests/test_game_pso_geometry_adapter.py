@@ -38,6 +38,48 @@ class Adapter(unittest.TestCase):
   self.path=self.base/'packet.json';self.write_packet()
  def write_packet(self):
   self.path.write_text(json.dumps(self.packet));self.reference=adapter.packet_reference(self.path,self.index)
+ def test_selected_geometry_requires_current_source_proof(self):
+  import launcher_game_pso as launcher
+  context=dict(identity='id',game_root=str(self.root))
+  files=[new_bytes(self.index,name,b'{}')for name in ('catalog.json','static-program-index.jsonl')]
+  ready=dict(files=[dict(ref,path=Path(ref['path']).name)for ref in files])
+  raw=json.dumps(self.unit).encode()+b'\n'
+  for case in ('verified','missing','changed-source'):
+   path=self.root/case;path.mkdir()
+   manifest=path/'selected.jsonl';manifest.write_bytes(raw)
+   def controller(inputs,**kw):
+    self.assertTrue(kw['geometry_only'])
+    self.assertEqual(kw['candidate_manifest']['records'],1)
+    self.assertEqual(json.loads(Path(kw['candidate_manifest']['path']).read_bytes()),self.unit)
+    return dict(cache_root=self.index,geometry_resolver=lambda *args:self.reference if case=='verified' else None)
+   if case=='changed-source':(self.index/'catalog.json').write_bytes(b'changed')
+   with patch.object(launcher,'_selected_generation',return_value=(self.index,ready)),patch('launcher_game_modules.prepare',side_effect=controller)as prepare:
+    def run():
+     return launcher._selected_geometry(context,[self.unit],manifest,hashlib.sha256(raw).hexdigest(),
+        project=self.root,gpu=self.root,component=dict(native_layout=self.layout),cohort='9'*64,
+        environment={},runtime_profile=None,check=lambda:None)
+    if case=='verified':
+     result,rows,sha=run()
+     self.assertEqual(hashlib.sha256(result.read_bytes()).hexdigest(),sha)
+     self.assertEqual(rows,[adapter.admit(self.unit,self.layout,self.reference,self.index)])
+    else:
+     with self.assertRaises(ValueError):run()
+     if case=='changed-source':prepare.assert_not_called()
+
+ def test_selected_page_never_upgrades_other_exclusions(self):
+  import launcher_game_pso as launcher
+  key=self.unit['key']['reference']['path']
+  def build(output,**kwargs):
+   raw=json.dumps(self.unit).encode()+b'\n';output.write_bytes(raw)
+   return dict(complete=True,eligible=0,manifest_sha256=hashlib.sha256(raw).hexdigest())
+  with patch.object(launcher,'build',side_effect=build):
+   rejected=[]
+   launcher._selected_pages(self.root,{},[key],self.root/'selected',lambda:None,geometry=rejected)
+   self.assertEqual(rejected,[self.unit])
+   self.unit['session_rejections'].append('motion-vertex-existing-preload-rejection')
+   with self.assertRaises(ValueError):
+    launcher._selected_pages(self.root,{},[key],self.root/'refused',lambda:None,geometry=[])
+
  def test_admit_and_original_queue_freeze(self):
   u=adapter.admit(self.unit,self.layout,self.reference,self.index);self.assertTrue(u['execution_policy']['candidate_preparation']['policy_eligible']);self.assertFalse(self.unit['execution_policy']['candidate_preparation']['policy_eligible']);self.assertEqual(input_identity(u),input_identity(self.unit))
   target=self.root/'worker-packet';target.mkdir();p,held=adapter.freeze(u,self.layout,target,'9'*64,False,artifact_cache_dir=self.root/'selected-cache')

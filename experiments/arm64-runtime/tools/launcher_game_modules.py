@@ -516,7 +516,7 @@ def selected_units(caches,*,gpu,state_root,title,layout,check,candidate_manifest
 
 def prepare(static_context,*,project,caches,component,cohort,check=lambda:None,environment=None,
             selected_renderer=None,backend_root=None,page_size=16,seconds=600,
-            native_runner=run_module,identity_resolver=None,capability_runner=None,candidate_manifest=None,runtime_profile=None):
+            native_runner=run_module,identity_resolver=None,capability_runner=None,candidate_manifest=None,runtime_profile=None,geometry_only=False):
  """Original-launcher module preparation entry. No alternate frontend/CLI batch.
 
  All selected records are visited, exact states are indexed, and native misses
@@ -726,6 +726,12 @@ def prepare(static_context,*,project,caches,component,cohort,check=lambda:None,e
     try:ids.append(stage_input_identity(unit,stage,matches[0]['identity'],layout,catalog['game_identity']))
     except(ValueError,KeyError):return None
    return index['geometry'].get(geometry_recipe_identity(unit,ids,compiler,index['modules']))
+  if geometry_only:
+   # The delta caller handles static variants for the entire admitted batch.
+   # Never publish a partial inventory as the full module report.
+   need(counts['geometry_recipes_ready']==candidate_manifest['records'] and not gaps,'selected GS stages not verified')
+   atomic_json(index_path,index)
+   return dict(geometry_resolver=geometry_resolver,cache_root=root)
   from launcher_static_variants import prepare as prepare_static_variants
   static_variants=prepare_static_variants(records=[row for values in table.values()for row in values],
    units=selected_units(caches,gpu=gpu,state_root=state_root,title=catalog['game_identity']['TITLE_ID'],layout=layout,check=check,candidate_manifest=candidate_manifest),

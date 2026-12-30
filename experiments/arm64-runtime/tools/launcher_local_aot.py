@@ -367,6 +367,8 @@ def _prepared(executable, arguments, env, project, inputs, options, mode,
             if idle:return env,dict(status='unavailable',diagnostic=diagnostic)
         else:
             reused=game({**env,**schedule['local']},warm_schedule=schedule,resume_only=True)
+            if idle and reused is None and schedule.get('_delta_stop'):
+                return env,dict(status='unavailable',diagnostic=dict(diagnostic,last_check='pso-'+schedule['_delta_stop']))
             if reused is not None and reused.get('status')=='pso-delta-pending':
                 return pending('pso-delta-pending',diagnostic=diagnostic,detail=reused.get('reason'))
             if reused is not None and reused.get('status')in('unchanged-preparation-schedule-reused','required-artifacts-repaired','required-keys-prepared'):

@@ -108,7 +108,7 @@ class _DeltaBudget(Exception):
  """Defer a valid but unfinished selection without re-running the full queue."""
 
 
-def _selected_pages(gpu,layout,keys,manifest,check):
+def _selected_pages(gpu,layout,keys,manifest,check,*,geometry=None):
  """Scan bounded chunks, then match shared static contexts ONCE across pages."""
  from game_pso_candidates import MAX_SELECTED_KEYS
  from game_pso_queue import MAX_LINE
@@ -120,13 +120,20 @@ def _selected_pages(gpu,layout,keys,manifest,check):
    page=keys[offset:offset+MAX_SELECTED_KEYS]
    part=manifest.with_name('candidate-page-'+str(offset)+'.jsonl')
    result=build(gpu_root=gpu,title_id='CUSA03173',layout=layout,output=part,check=check,selected_keys=page)
-   if not result['complete'] or result['eligible']!=len(page):raise ValueError('incomplete selected candidates')
+   if not result['complete']:raise ValueError('incomplete selected candidates')
    raw,_=checked_bytes(part,limit=len(page)*MAX_LINE,expected=result['manifest_sha256'])
    size+=len(raw)
    if size>MAX_PSO_DELTA_BYTES:raise _DeltaBudget('selected-bytes')
    parsed=[json.loads(line) for line in raw.splitlines()]
    if len(parsed)!=len(page) or {row['key']['reference']['path'] for row in parsed}!=set(page):
     raise ValueError('selected key membership changed')
+   if result['eligible']!=len(page):
+    from geometry_packet_admission import is_geometry
+    rejected=[r for r in parsed if not r['execution_policy']['candidate_preparation']['policy_eligible']]
+    if (geometry is None or len(rejected)+result['eligible']!=len(page)
+        or any(not is_geometry(r) or r.get('session_rejections')!=['geometry-session-chain-not-admitted'] for r in rejected)):
+     raise ValueError('incomplete selected candidates')
+    geometry.extend(rejected)
    rows.extend(parsed);output.write(raw);sha.update(raw)
  return rows,sha.hexdigest()
 
@@ -207,16 +214,49 @@ def _extend_required_manifest(reference,selected,output,*,work,check,allow_unpre
          selected_rows,hashlib.sha256(raw).hexdigest())
 
 
-def _selected_static_variants(context,selected,gpu,check):
- """Use the original static matcher on the exact retained index."""
- from io import BytesIO
+def _selected_generation(context,gpu):
  from quick_restart_preparation import WARM_MAX_BYTES,directory
- from static_variant_inputs import candidates
  generation=directory(context['generation'])
  if generation.parent!=gpu/'automatic-game-inputs':raise ValueError('selected static generation role')
  raw,_=checked_bytes(generation/'READY.json',limit=WARM_MAX_BYTES,expected=context['ready_sha256'])
  ready=json.loads(raw)
  if ready['identity']!=context['identity']:raise ValueError('selected static generation identity')
+ return generation,ready
+
+
+def _selected_geometry(context,geometry,manifest,sha,*,project,gpu,component,cohort,environment,runtime_profile,check):
+ """Re-run the original source controller only for the excluded GS rows."""
+ from launcher_game_modules import prepare
+ from game_pso_geometry_adapter import augment_manifest
+ from quick_restart_preparation import MAX_PSO_DELTA_BYTES
+ generation,ready=_selected_generation(context,gpu)
+ inputs=dict(game_root=context['game_root'],identity=context['identity'])
+ for role,name in [('index','static-program-index.jsonl'),('catalog','catalog.json')]:
+  ref,=(r for r in ready['files'] if r['path']==name)
+  inputs[role]=generation/name
+  checked_bytes(inputs[role],limit=64*1024*1024,expected=ref['sha256'])
+ subset=manifest.with_name('selected-geometry.jsonl')
+ data=b''.join(json.dumps(r,sort_keys=True,separators=(',',':')).encode()+b'\n' for r in geometry)
+ with subset.open('xb') as output:output.write(data)
+ modules=prepare(inputs,project=project,caches=sorted({r['namespace']['cache'] for r in geometry}),
+     component=component,cohort=cohort,environment=environment,runtime_profile=runtime_profile,check=check,
+     candidate_manifest=dict(path=str(subset),sha256=hashlib.sha256(data).hexdigest(),records=len(geometry)),
+     geometry_only=True)
+ checked_bytes(manifest,limit=MAX_PSO_DELTA_BYTES,expected=sha)
+ combined=manifest.with_name('selected-owned.jsonl')
+ proof=augment_manifest(manifest,combined,layout=component['native_layout'],resolver=modules['geometry_resolver'],
+     cache_root=modules['cache_root'],check=check)
+ if proof['admitted']!=len(geometry) or proof['missing'] or proof['rejected']:
+  raise ValueError('incomplete selected geometry proof')
+ raw,_=checked_bytes(combined,limit=MAX_PSO_DELTA_BYTES)
+ return combined,[json.loads(line)for line in raw.splitlines()],hashlib.sha256(raw).hexdigest()
+
+
+def _selected_static_variants(context,selected,gpu,check):
+ """Use the original static matcher on the exact retained index."""
+ from io import BytesIO
+ from static_variant_inputs import candidates
+ generation,ready=_selected_generation(context,gpu)
  refs=[row for row in ready['files'] if row['path']=='static-program-index.jsonl']
  if len(refs)!=1:raise ValueError('selected static index declaration')
  check();ref=refs[0]
@@ -577,7 +617,13 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
   scratch=root/('game-pso-launch-'+str(time.time_ns()));scratch.mkdir(mode=0o700);job=scratch
   manifest=job/'selected-keys.jsonl'
   phase='candidate-pages'
-  candidates,candidate_sha=_selected_pages(gpu,component['native_layout'],keys,manifest,check)
+  geometry=[]
+  candidates,candidate_sha=_selected_pages(gpu,component['native_layout'],keys,manifest,check,geometry=geometry)
+  if geometry:
+   phase='geometry-inputs'
+   with preparation_phase(phase):
+    manifest,candidates,candidate_sha=_selected_geometry(context,geometry,manifest,candidate_sha,project=project,
+        gpu=gpu,component=component,cohort=cohort,environment=environment,runtime_profile=runtime_profile,check=check)
   phase='selected-modules'
   selected_static=_selected_static_variants(context,candidates,gpu,check)
   del candidates
@@ -701,6 +747,7 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
    delta.update(candidate_pages=(len(keys)+MAX_SELECTED_KEYS-1)//MAX_SELECTED_KEYS,
       native_pages=report['prepare_pages'],max_page_items=report['max_page_items'],
       selected_recipes=len(selected),resumed=report.get('resumed_collection',False))
+  if geometry:delta['geometry_verified']=len(geometry)
   if stage_count:delta['stage_files']=stage_count
   if library is not None:delta['libraries']={k:library[k] for k in ('requests','request_tree_scans','built','skipped','reused_products','targeted_rechecks') if k in library}
   if static is not None:delta['static_variants']=dict(candidates=static['candidates'],selected_recipes=len(selected)-len(keys),
@@ -718,6 +765,7 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
  except(OSError,ValueError,KeyError,TypeError):return None
  finally:
   if not accepted:
+   if type(schedule)is quick._WarmSchedule:schedule['_delta_stop']=phase
    try:print('Metal incremental preparation stopped at '+phase,flush=True)
    except OSError:pass
   if job is not None and not keep:shutil.rmtree(job,ignore_errors=True)
@@ -858,9 +906,8 @@ def prepare(*,project,execution_root,arguments,environment,cohort,options,observ
  if execution_root is None:return dict(status='unavailable',reason='packaged PSO component unavailable')
  stage=Path(execution_root).resolve(strict=True)
  if component_loader is None:
-  # Resume may use the PSO worker for local repair, but never starts the
-  # detached module compiler. Keep its frozen bytes admitted here and let
-  # full preparation verify the actual module process before using it.
+  # Selected module preparation verifies the actual worker via
+  # coherent_component before using it. Ordinary hits need no worker.
   component=load(stage,verify_module_worker=not resume_only,**kw(runtime_profile))
  else:component=component_loader(stage,**kw(runtime_profile))
  if component is None:return dict(status='unavailable',reason='packaged PSO component unavailable')
