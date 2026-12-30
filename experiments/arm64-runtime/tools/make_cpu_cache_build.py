@@ -22,6 +22,10 @@ V1_PRODUCER_NAMESPACE={'frontend-header-fex_disk_generate.h':
 # and raw_input_sha256; signed runtime component admission still uses real bytes.
 # Unknown headers/libraries and any other ABI/compiler change remain distinct.
 REVIEWED_BRIDGE_ALIASES={
+ # Metal disk identity only. The normalized CPU runtime and all other
+ # bridge inputs reproduce the previous guest key without any ABI change.
+ ('gpu-library','96bcb886240ebb12a094337d81a6f16a4025e597d7715ff6a9875458227fec49'):
+ '6eb8bc5e1aa28328fd67d93a80024e26faeec463c246b7d5d9b790dc43c75b66',
  # Only remote_front.cpp and texture_cache.cpp changed (command lifetime and retirement).
  # The FEX guest ABI, compiler archives and all other bridge inputs match.
  ('gpu-library','9128966644f4b37e75b21ac9604622b2385ab93f2122e298ebc4248ea31ba209'):

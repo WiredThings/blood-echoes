@@ -17,11 +17,12 @@ class ReviewedHostInputs(unittest.TestCase):
  def test_exact_submission_transition_and_unmodified_original(self):
   old='6eb8bc5e1aa28328fd67d93a80024e26faeec463c246b7d5d9b790dc43c75b66'
   new='9128966644f4b37e75b21ac9604622b2385ab93f2122e298ebc4248ea31ba209'
-  for value in (old,new,'d94bdee7d8287fdc6e663f809074ac9af5be7423b804434aed7479f7564ef7e4'):
+  metal='96bcb886240ebb12a094337d81a6f16a4025e597d7715ff6a9875458227fec49'
+  for value in (old,new,metal,'d94bdee7d8287fdc6e663f809074ac9af5be7423b804434aed7479f7564ef7e4'):
    result,review=builder.reviewed_bridge_inputs({'gpu-library':value})
    if value==old:self.assertEqual(review,{})
    else:self.assertEqual(review['gpu-library']['actual'],value)
-   self.assertEqual(result['gpu-library'],old if value in (old,new) else
+   self.assertEqual(result['gpu-library'],old if value in (old,new,metal) else
     'd6cf72750b6e0bf153b9e5b0ee04191a419edea4e3388f53ae1156784f2065e1')
   near=new[:-1]+('5' if new[-1]!='5' else '4')
   self.assertEqual(builder.reviewed_bridge_inputs({'gpu-library':near}),({'gpu-library':near},{}))
