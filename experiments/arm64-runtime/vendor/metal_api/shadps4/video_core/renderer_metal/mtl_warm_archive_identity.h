@@ -2,6 +2,7 @@
 #pragma once
 #include <CommonCrypto/CommonDigest.h>
 #include <array>
+#include <sys/sysctl.h>
 #include <string>
 #include <string_view>
 
@@ -27,8 +28,20 @@ inline std::string WarmArchiveLibraryOptions(std::string_view options,
     }
     return result;
 }
-// Explicit arguments also allow authored GPU/OS mismatch controls without lying about
-// the actual Metal device. Production always passes the real registry ID/name and OS build.
+// The IORegistry entry can be renumbered at boot. Bind disk products to the
+// Mac model and Metal device name. Keep in sync with _metal_host in the launcher.
+inline std::string WarmArchiveGPU(const char* name) {
+    static const std::string model = [] {
+        char value[256]{};
+        size_t size = sizeof(value);
+        if (sysctlbyname("hw.model", value, &size, nullptr, 0) != 0 ||
+            size < 2 || size > sizeof(value) || value[size - 1] != 0) return std::string{};
+        return std::string(value);
+    }();
+    if (model.empty() || !name || !*name) return {};
+    return "mac:" + model + ":" + name;
+}
+
 inline std::string WarmArchiveNamespace(std::string_view manifest, std::string_view gpu,
                                         std::string_view os, std::string_view options) {
     if (!ValidWarmArchiveManifest(manifest) || gpu.empty() || os.empty()) return {};

@@ -26,6 +26,7 @@
 #include <tuple>
 #include <unistd.h>
 #include <sys/sysctl.h>
+#include "video_core/renderer_metal/mtl_warm_archive_identity.h"
 
 #include <spirv_cross/spirv_msl.hpp>
 
@@ -923,8 +924,8 @@ FunctionIdentity::Context FunctionContext(id<MTLDevice> device) {
     FunctionIdentity::Context context;
     const char* cohort=std::getenv("BB_MTL_ARCHIVE_COMPATIBILITY_ID");
     if(!device||!cohort||!FunctionIdentity::Hex(cohort))return context;
-    context.cohort=cohort;context.registry_id=device.registryID;
-    context.device_name=device.name.UTF8String?:"";
+    context.cohort=cohort;
+    context.device_name=WarmArchiveGPU(device.name.UTF8String);
     char build[256]{};size_t length=sizeof(build);
     if(sysctlbyname("kern.osversion",build,&length,nullptr,0)!=0||!length||length>sizeof(build)||!memchr(build,0,length))return {};
     context.os_build=build;

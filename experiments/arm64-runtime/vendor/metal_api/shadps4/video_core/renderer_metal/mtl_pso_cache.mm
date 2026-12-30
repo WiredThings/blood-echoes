@@ -252,8 +252,7 @@ PsoCache::PsoCache(Device& device_, std::filesystem::path cache_dir, bool relaxe
         const char* token = std::getenv("BB_MTL_ARCHIVE_COMPATIBILITY_ID");
         char os_build[256]{}; size_t os_bytes = sizeof(os_build);
         if (token && sysctlbyname("kern.osversion", os_build, &os_bytes, nullptr, 0) == 0) {
-            const auto gpu = std::to_string(impl->mtl_device.registryID) + ":" +
-                             std::string(impl->mtl_device.name.UTF8String);
+            const auto gpu = WarmArchiveGPU(impl->mtl_device.name.UTF8String);
             std::string options = relaxed_math ? "relaxed" : "safe";
             for (const char* key : {"BB_MTL_STRICT_FLOAT", "BB_MTL_RELAXED_MATH",
                                     "BB_MTL_VERTEX_MATH", "BB_MTL_FRAGMENT_UNIFORMS",

@@ -59,12 +59,11 @@ struct CompileOptions {
 };
 struct Context {
  std::string cohort,device_name,os_build,compiler;
- uint64_t registry_id{};
  [[nodiscard]] bool valid()const {
-  return Hex(cohort)&&registry_id&& !device_name.empty()&&device_name.size()<=256&&
+  return Hex(cohort)&& !device_name.empty()&&device_name.size()<=256&&
       !os_build.empty()&&os_build.size()<=256&&!compiler.empty()&&compiler.size()<=256;
  }
- void write(Writer& w)const {w.text(cohort);w.word(registry_id);w.text(device_name);w.text(os_build);w.text(compiler);}
+ void write(Writer& w)const {w.text(cohort);w.text("mac-gpu-v1");w.text(device_name);w.text(os_build);w.text(compiler);}
 };
 inline std::string MemoNamespace(const Context& context,const CompileOptions& options,
                                  bool local_lookup=false,std::string_view local_cohort={},

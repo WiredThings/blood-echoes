@@ -12,7 +12,7 @@ using namespace Metal;
 using namespace Metal::FunctionIdentity;
 static unsigned checks=0;
 static void Check(bool v){++checks;assert(v);}
-static Context context(){return {std::string(64,'a'),"author GPU","author OS","author compiler",0x1234};}
+static Context context(){return {std::string(64,'a'),"author GPU","author OS","author compiler"};}
 static CompileOptions options(){CompileOptions o{};o.supported=true;o.language=0x030100;o.math_api=1;return o;}
 int main(){@autoreleasepool {
  auto c=context();auto o=options();const auto source=Sha("author source");
@@ -26,7 +26,7 @@ int main(){@autoreleasepool {
  changed=s;const auto another=Sha("changed effective fallback source");changed.source_sha=another;Check(Make(c,o,changed)!=base);
  changed=s;changed.entry="main1";Check(Make(c,o,changed)!=base);
  auto badc=c;badc.cohort="wrong";Check(!Make(badc,o,s).valid());
- badc=c;badc.registry_id=0;Check(!Make(badc,o,s).valid());
+ badc=c;badc.device_name.clear();Check(!Make(badc,o,s).valid());
  badc=c;badc.device_name="other GPU";Check(Make(badc,o,s)!=base);
  badc=c;badc.os_build="other OS";Check(Make(badc,o,s)!=base);
  badc=c;badc.compiler="other compiler";Check(Make(badc,o,s)!=base);

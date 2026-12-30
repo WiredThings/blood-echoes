@@ -1041,10 +1041,13 @@ def _metal_host():
         raise ValueError('OS build unavailable')
     device=metal.MTLCreateSystemDefaultDevice()
     try:
-        identifier=send(device,b'registryID',c.c_uint64)
+        # Same stable device field as Metal::WarmArchiveGPU. Registry IDs change at boot.
+        model=c.create_string_buffer(256)
+        if c.CDLL(None).sysctlbyname(b'hw.model',model,c.byref(c.c_size_t(256)),None,0) or not model.value:
+            raise ValueError('Mac model unavailable')
         name=send(send(device,b'name'),b'UTF8String',c.c_char_p)
         if not name:raise ValueError('Metal device name unavailable')
-        return str(identifier).encode()+b':'+name,build.value
+        return b'mac:'+model.value+b':'+name,build.value
     finally:
         if device:send(device,b'release',None)
 
