@@ -249,7 +249,7 @@ def _selected_geometry(context,geometry,manifest,sha,*,project,gpu,component,coh
  if proof['admitted']!=len(geometry) or proof['missing'] or proof['rejected']:
   raise ValueError('incomplete selected geometry proof')
  raw,_=checked_bytes(combined,limit=MAX_PSO_DELTA_BYTES)
- return combined,[json.loads(line)for line in raw.splitlines()],hashlib.sha256(raw).hexdigest()
+ return combined,hashlib.sha256(raw).hexdigest()
 
 
 def _selected_static_variants(context,selected,gpu,check):
@@ -619,16 +619,19 @@ def _prepare_new_keys(*,schedule,project,runtime_profile,component,gpu,cohort,en
   phase='candidate-pages'
   geometry=[]
   candidates,candidate_sha=_selected_pages(gpu,component['native_layout'],keys,manifest,check,geometry=geometry)
-  if geometry:
-   phase='geometry-inputs'
-   with preparation_phase(phase):
-    manifest,candidates,candidate_sha=_selected_geometry(context,geometry,manifest,candidate_sha,project=project,
-        gpu=gpu,component=component,cohort=cohort,environment=environment,runtime_profile=runtime_profile,check=check)
+  # Match full preparation. A GS proof covers its exact captured key,
+  # never an extra variant with a substituted shader stage.
   phase='selected-modules'
   selected_static=_selected_static_variants(context,candidates,gpu,check)
   del candidates
+  if geometry:
+   phase='geometry-inputs'
+   with preparation_phase(phase):
+    manifest,candidate_sha=_selected_geometry(context,geometry,manifest,candidate_sha,project=project,
+        gpu=gpu,component=component,cohort=cohort,environment=environment,runtime_profile=runtime_profile,check=check)
   static=None;runtime_records=context.get('static_runtime_records');dispatch=None
   if selected_static is not None:
+   phase='static-variant-inputs'
    from launcher_static_variants import prepare_delta
    with preparation_phase('static-variant-inputs'):
     static,runtime_records=prepare_delta(*selected_static,saved=runtime_records,gpu=gpu,component=component,

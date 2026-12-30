@@ -5,7 +5,8 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import recipe_preparation_schedule as recipes
 import geometry_packet_admission as admission
-from compilation_domains import current_pso_schedule_identity,recipe_schedule_identity
+from compilation_domains import (current_pso_schedule_identity,recipe_schedule_identity,
+    pso_schedule_identity,PSO_SCHEDULE_PROTOCOLS)
 import test_recipe_preparation_schedule as fixture
 
 F=Path(__file__).parent/'fixtures/geometry-admission-v1'
@@ -34,7 +35,12 @@ class Boundary(unittest.TestCase):
 
  def setUp(self):
   self.f=fixture.RecipeProof();self.f.setUp();self.addCleanup(self.f.doCleanups)
-  self.f.geometry_packet();self.code=recipe_schedule_identity(current_pso_schedule_identity(Path(recipes.__file__).parent))
+  self.f.geometry_packet()
+  # This fixture predates the Metal library protocol split. Keep the
+  # historical file roles on both sides of the reader-only transition.
+  root=Path(recipes.__file__).parent
+  files={name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in PSO_SCHEDULE_PROTOCOLS}
+  self.code=recipe_schedule_identity(pso_schedule_identity(files))
   self.previous=copy.deepcopy(self.code);self.previous['files']['recipe_preparation_schedule.py']=HASHES['recipe_preparation_schedule.py']
 
  def seed(self,*,committed=True,geometry=None):
@@ -48,6 +54,23 @@ class Boundary(unittest.TestCase):
  def fresh(self,**changes):
   reader=self.f.make(code_identity=changes.pop('code_identity',self.code),layout=self.f.r.layout,**changes)
   self.addCleanup(reader.close);return reader
+
+ def test_current_protocol_commits_and_rechecks_geometry(self):
+  current=recipe_schedule_identity(current_pso_schedule_identity(Path(recipes.__file__).parent))
+  writer=self.fresh(code_identity=current)
+  writer.observe(self.f.u,self.f.row,[self.f.key])
+  self.assertTrue(writer.commit(self.f.u))
+  reader=self.fresh(code_identity=current)
+  self.assertIsNotNone(reader.reuse(self.f.u))
+  packet=Path(self.f.u['owned_geometry_pso']['packet']['path'])
+  packet.write_bytes(b'corrupt')
+  self.assertIsNone(reader.reuse(self.f.u))
+
+ def test_current_protocol_does_not_inherit_pre_split_geometry_proof(self):
+  self.seed()
+  current=recipe_schedule_identity(current_pso_schedule_identity(Path(recipes.__file__).parent))
+  self.assertNotEqual(set(current['files']),set(self.previous['files']))
+  self.assertIsNone(self.fresh(code_identity=current).reuse(self.f.u))
 
  def test_reviewed_geometry_adopts_without_revalidation_or_hashing_then_direct_hit(self):
   old=self.seed();before=list(old.store.db.execute('SELECT id,payload FROM products'))

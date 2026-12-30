@@ -59,9 +59,9 @@ class Adapter(unittest.TestCase):
         project=self.root,gpu=self.root,component=dict(native_layout=self.layout),cohort='9'*64,
         environment={},runtime_profile=None,check=lambda:None)
     if case=='verified':
-     result,rows,sha=run()
+     result,sha=run()
      self.assertEqual(hashlib.sha256(result.read_bytes()).hexdigest(),sha)
-     self.assertEqual(rows,[adapter.admit(self.unit,self.layout,self.reference,self.index)])
+     self.assertEqual(json.loads(result.read_bytes()),adapter.admit(self.unit,self.layout,self.reference,self.index))
     else:
      with self.assertRaises(ValueError):run()
      if case=='changed-source':prepare.assert_not_called()

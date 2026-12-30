@@ -219,6 +219,28 @@ class Recovery(unittest.TestCase):
    self.assertEqual(self.repair(schedule,None),dict(status='pso-delta-pending',reason='repair-native-time'))
    invoked.assert_called_once()
    self.assertTrue(invoked.call_args.kwargs['repair'])
+ def test_static_planning_uses_original_inputs_before_geometry_admission(self):
+  schedule=self.schedule()
+  del schedule['_warm_native_recovery']
+  schedule['_warm_pso_delta']=['new.key']
+  schedule=quick._WarmSchedule(schedule,None)
+  rejected={'session_rejections':['geometry-session-chain-not-admitted']}
+  def page(*args,geometry):
+   geometry.append(rejected)
+   return [rejected],'a'*64
+  with patch.object(launcher,'_selected_pages',side_effect=page), \
+       patch.object(launcher,'_selected_static_variants',return_value=None)as variants, \
+       patch.object(launcher,'_selected_geometry',side_effect=ValueError('missing source')), \
+       patch.object(launcher,'_run_required_queue')as worker:
+   result=launcher._prepare_new_keys(schedule=schedule,project=self.f.root,
+       runtime_profile=None,component={'native_layout':{}},gpu=self.f.gpu,cohort=self.f.cohort,
+       environment=self.f.env,options={},check=lambda **kw:None,runner=None,backend=self.f.stage/'library',
+       configure_capture=self.f.capture)
+  variants.assert_called_once()
+  self.assertEqual(variants.call_args.args[1],[rejected])
+  self.assertIsNone(result)
+  self.assertEqual(schedule['_delta_stop'],'geometry-inputs')
+  worker.assert_not_called()
  def test_incremental_cancellation_never_falls_through_to_ordinary_preparation(self):
   schedule=self.schedule()
   del schedule['_warm_native_recovery']
