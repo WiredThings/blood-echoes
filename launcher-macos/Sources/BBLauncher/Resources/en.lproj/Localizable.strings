@@ -600,3 +600,4 @@
 "Automatic" = "Automatic";
 
 "Actual concurrency adapts to available memory." = "Actual concurrency adapts to available memory.";
+"iCloud timed out after 2 minutes. Play uses local saves. Retry in Save Manager or reopen the launcher." = "iCloud timed out after 2 minutes. Play uses local saves. Retry in Save Manager or reopen the launcher.";

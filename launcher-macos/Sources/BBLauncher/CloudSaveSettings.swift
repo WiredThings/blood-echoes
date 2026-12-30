@@ -13,6 +13,7 @@ extension LauncherModel {
 
     func setCloudSaves(_ enabled: Bool) {
         guard !isRunning, !saveBusy else { return }
+        cloudSyncTimedOut = false
         prefs.cloudSaves = enabled
         if enabled { synchronizeCloudSaves() }
         else { cloudSaveStatus = ""; cloudSaveConflicts = [] }
@@ -27,15 +28,23 @@ extension LauncherModel {
         cloudSaveStatus = ""
         runSaveOperation(status: L10n.key("Checking iCloud saves…"), { outcome = Result { try store.locked { try cloud.synchronize(choice: choice) } } },
                          selectionChanged: { [weak self] in
+            self?.cloudSyncTimedOut = false
             self?.cloudSaveStatus = ""
             self?.cloudSaveConflicts = []
             selectionChanged?()
         }) { [weak self] in
             guard let self, let outcome else { return }
+            self.cloudSyncTimedOut = false
             switch outcome {
             case .success(let result):
                 self.cloudSaveStatus = result.message; self.cloudSaveConflicts = result.conflicts
                 if result.imported { self.useOfflineAfterRestore() }
+            case .failure(is CloudSyncTimeout):
+                self.cloudSyncTimedOut = true
+                self.cloudSaveConflicts = []
+                self.cloudSaveStatus = L10n.key("iCloud timed out after 2 minutes. Play uses local saves. Retry in Save Manager or reopen the launcher.")
+                // An import may already have committed before a transfer-status timeout.
+                self.synchronizeOfflineRestore()
             case .failure(let error): self.cloudSaveStatus = error.localizedDescription
             }
             // Offline/cloud availability never prevents playing the untouched

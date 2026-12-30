@@ -277,4 +277,90 @@ final class CloudSaveTests: XCTestCase {
             XCTAssertEqual(try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { $0.pathExtension == "bbechoessave" }.count, 1)
         }
     }
+
+    func testTimeoutReleasesGameLockAndLateCloudReadCannotRestoreOverNewProgress() throws {
+        try fixture { a, b, root in
+            _ = try sync(a, root)
+            _ = try sync(b, root)
+            try progress("remote update", a)
+            _ = try sync(a, root)
+            let original = try contents(b)
+            let state = b.directory.appendingPathComponent("cloud-state.json")
+            let oldState = try Data(contentsOf: state)
+            let held = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                var error: NSError?
+                NSFileCoordinator().coordinate(writingItemAt: root, options: .forReplacing, error: &error) { _ in
+                    held.signal()
+                    _ = release.wait(timeout: .now() + 10)
+                }
+                done.signal()
+            }
+            defer { release.signal() }
+            XCTAssertEqual(held.wait(timeout: .now() + 5), .success)
+            let cloud = CloudSaves(store: b, root: root)
+            let start = DispatchTime.now()
+            XCTAssertThrowsError(try b.locked { try cloud.synchronize(timeout: 0.25) }) {
+                XCTAssertTrue($0 is CloudSyncTimeout)
+            }
+            XCTAssertLessThan(DispatchTime.now(), start + 4)
+            XCTAssertEqual(try contents(b), original)
+            try b.locked {
+                try progress("played after timeout", b)
+                release.signal()
+                XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+            }
+            let current = try contents(b)
+            // A retry runs behind the delayed read and must detect two versions.
+            let retry = try sync(b, root)
+            XCTAssertFalse(retry.imported)
+            XCTAssertEqual(retry.conflicts.count, 2)
+            XCTAssertEqual(try contents(b), current)
+            XCTAssertFalse(b.hasOfflineRestoreIntent)
+            XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(contentsOf: state)) as? NSDictionary,
+                           try JSONSerialization.jsonObject(with: oldState) as? NSDictionary)
+        }
+    }
+
+    func testLateUploadStatusCannotRevertNewProgressAndManualRetryWorks() throws {
+        try fixture { a, _, root in
+            let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            let cloud = CloudSaves(store: a, root: root, transferStatus: { _ in
+                started.signal()
+                _ = release.wait(timeout: .now() + 10)
+                return .uploaded
+            })
+            defer { release.signal() }
+            XCTAssertThrowsError(try a.locked { try cloud.synchronize(timeout: 1) }) {
+                XCTAssertTrue($0 is CloudSyncTimeout)
+            }
+            XCTAssertEqual(started.wait(timeout: .now()), .success)
+            try a.locked { try progress("played after transfer timeout", a) }
+            let expected = try contents(a)
+            release.signal()
+            let retry = try sync(a, root)
+            XCTAssertFalse(retry.imported)
+            XCTAssertTrue(retry.conflicts.isEmpty)
+            XCTAssertEqual(try contents(a), expected)
+            let package = try XCTUnwrap(fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                .first { $0.pathExtension == "bbechoessave" })
+            XCTAssertEqual(try SaveStore.normalInventory(package.appendingPathComponent("savedata")).files, expected)
+        }
+    }
+
+    func testExpiredCloudBudgetDoesNotPublishOrAdvanceState() throws {
+        try fixture { a, _, root in
+            _ = try sync(a, root)
+            try progress("local edit", a)
+            let state = a.directory.appendingPathComponent("cloud-state.json")
+            let old = try Data(contentsOf: state)
+            let before = try SaveStore.inventory(root).files
+            XCTAssertThrowsError(try a.locked { try CloudSaves(store: a, root: root).synchronize(timeout: 0) }) {
+                XCTAssertTrue($0 is CloudSyncTimeout)
+            }
+            XCTAssertEqual(try Data(contentsOf: state), old)
+            XCTAssertEqual(try SaveStore.inventory(root).files, before)
+        }
+    }
 }

@@ -85,6 +85,7 @@ final class LauncherModel: ObservableObject {
     @Published var saveRefreshing = false
     @Published var saveReadError = ""
     @Published var saveCleanupStatus = ""
+    var cloudSyncTimedOut = false
     @Published var cloudSaveStatus = ""
     @Published var cloudSaveConflicts: [CloudSaveVersion] = []
     var saveRefreshID = UUID()
@@ -1030,7 +1031,7 @@ final class LauncherModel: ObservableObject {
         if (runtimeCapabilities.isNativeArm64 || prefs.cpuBackend == .bbcpu) && !runtimeCapabilities.cpuBackends.contains(prefs.cpuBackend) {
             state = .failed(L10n.key("The selected CPU backend is not included in this build.")); return
         }
-        if prefs.cloudSaves {
+        if prefs.cloudSaves && !cloudSyncTimedOut {
             synchronizeCloudSaves(selectionChanged: { [weak self] in self?.startGame() }) { [weak self] in
                 self?.prepareGameSaves()
             }
@@ -1212,8 +1213,9 @@ final class LauncherModel: ObservableObject {
         reloadIni()
         refreshChangedInputs()
         scheduleCacheMaintenance()
-        if prefs.cloudSaves { synchronizeCloudSaves() }
-        else { cleanSaveHistory() }
+        if prefs.cloudSaves {
+            if !cloudSyncTimedOut { synchronizeCloudSaves() }
+        } else { cleanSaveHistory() }
         return true
     }
 

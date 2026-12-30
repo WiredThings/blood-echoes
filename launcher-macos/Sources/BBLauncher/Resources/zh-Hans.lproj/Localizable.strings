@@ -600,3 +600,4 @@
 "Automatic" = "自动";
 
 "Actual concurrency adapts to available memory." = "实际并发会随内存余量调整。";
+"iCloud timed out after 2 minutes. Play uses local saves. Retry in Save Manager or reopen the launcher." = "iCloud 同步等待已满 2 分钟。可用本机存档启动游戏。在存档管理中重试或重新打开启动器可恢复同步。";

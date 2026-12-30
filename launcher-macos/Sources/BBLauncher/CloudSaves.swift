@@ -3,6 +3,58 @@ import Foundation
 import CryptoKit
 import Darwin
 
+struct CloudSyncTimeout: Error {}
+
+// Only the waiting thread owns the save lock and commits local changes.
+// FileProvider can block indefinitely. Its worker may outlive this call, so it
+// only gets cloud paths and private copies, never a writable live save.
+private struct CloudDeadline {
+    private static let io = DispatchQueue(label: "bbport.icloud", qos: .userInitiated)
+    let end: DispatchTime
+
+    func check() throws {
+        if DispatchTime.now() >= end { throw CloudSyncTimeout() }
+    }
+
+    func wait<T>(_ read: @escaping () throws -> T) throws -> T {
+        try check()
+        var result: Result<T, Error>?
+        let work = DispatchWorkItem {
+            result = Result { try check(); return try read() }
+        }
+        Self.io.async(execute: work)
+        guard work.wait(timeout: end) == .success else {
+            work.cancel()
+            throw CloudSyncTimeout()
+        }
+        try check()
+        guard let result else { throw CloudSyncTimeout() }
+        return try result.get()
+    }
+}
+
+// Lifetime includes any outstanding coordinated copy, even after a timeout.
+private final class CloudPayload {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    var saves: URL { folder.appendingPathComponent("savedata") }
+
+    init(copying source: URL, expected: [String: String]) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        do {
+            try fm.copyItem(at: source, to: saves)
+            guard try SaveStore.normalInventory(saves).files == expected else {
+                throw OnlineError(message: L10n.key("Saves changed. Refresh and try again."))
+            }
+        } catch {
+            try? fm.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+}
+
 struct CloudSaveVersion: Codable, Identifiable, Sendable {
     let version: Int
     let id: String
@@ -108,7 +160,7 @@ struct CloudSaves: Sendable {
         }
     }
 
-    private func prepareRoot() throws {
+    private func prepareRoot(_ deadline: CloudDeadline) throws {
         let canonical = root.resolvingSymlinksInPath().standardizedFileURL
         for protected in [store.user, store.directory] {
             let path = protected.resolvingSymlinksInPath().standardizedFileURL.path
@@ -119,7 +171,9 @@ struct CloudSaves: Sendable {
         let parent = root.deletingLastPathComponent()
         guard fm.fileExists(atPath: parent.path) else { throw fail("iCloud Drive is not ready. Try again later.") }
         try ready(parent)
+        try deadline.check()
         try coordinated(root, writing: true) { url in
+            try deadline.check()
             if fm.fileExists(atPath: url.path) {
                 try ready(url)
                 let tag = url.appendingPathComponent("format.txt")
@@ -128,6 +182,7 @@ struct CloudSaves: Sendable {
                 guard (try tag.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 1024,
                       try Data(contentsOf: tag) == Data(marker.utf8) else { throw fail("The iCloud save folder contains other files. Local saves were preserved.") }
             } else {
+                try deadline.check()
                 try fm.createDirectory(at: url, withIntermediateDirectories: false)
                 try Data(marker.utf8).write(to: url.appendingPathComponent("format.txt"), options: .atomic)
             }
@@ -158,23 +213,37 @@ struct CloudSaves: Sendable {
         }
     }
 
-    /// Requires store.locked. No cloud I/O occurs while the game holds its session lock.
-    func synchronize(choice: CloudSaveChoice? = nil) throws -> CloudSaveResult {
+    private func fetch(_ head: CloudSaveVersion, by deadline: CloudDeadline) throws -> CloudPayload {
+        try deadline.wait { [self] in
+            try coordinated(package(head.id)) { folder in
+                let latest = try read(folder)
+                guard latest.files == head.files, latest.clock == head.clock else { throw fail("Saves changed. Refresh and try again.") }
+                try deadline.check()
+                return try CloudPayload(copying: folder.appendingPathComponent("savedata"), expected: head.files)
+            }
+        }
+    }
+
+    /// Called under store.locked. One budget covers all cloud waits combined.
+    func synchronize(choice: CloudSaveChoice? = nil, timeout: TimeInterval = 120) throws -> CloudSaveResult {
+        let deadline = CloudDeadline(end: .now() + timeout)
         try store.recoverInterruptedQuickload()
-        try prepareRoot()
+        try deadline.wait { try self.prepareRoot(deadline) }
         let stateURL = store.directory.appendingPathComponent("cloud-state.json")
         var state: CloudSaveState
         if fm.fileExists(atPath: stateURL.path) {
-            try ready(stateURL)
+            try deadline.wait { try self.ready(stateURL) }
             guard (try stateURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 65536 else { throw fail("Invalid iCloud save state.") }
             state = try JSONDecoder().decode(CloudSaveState.self, from: Data(contentsOf: stateURL))
             guard UUID(uuidString: state.device) != nil, state.clock.count <= 64,
                   state.clock.allSatisfy({ UUID(uuidString: $0.key) != nil && $0.value > 0 && $0.value < 1_000_000_000 }) else { throw fail("Invalid iCloud save state.") }
             if state.root != root.standardizedFileURL.path { state = CloudSaveState(root: root.standardizedFileURL.path) }
         } else { state = CloudSaveState(root: root.standardizedFileURL.path) }
-        let urls = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { $0.pathExtension == "bbechoessave" }
-        guard urls.count <= 64 else { throw fail("Too many iCloud save devices. Local saves were preserved.") }
-        let heads = try urls.map { try read($0) }
+        let heads = try deadline.wait { [self] in
+            let urls = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { $0.pathExtension == "bbechoessave" }
+            guard urls.count <= 64 else { throw fail("Too many iCloud save devices. Local saves were preserved.") }
+            return try urls.map { try deadline.check(); return try read($0) }
+        }
         let live = store.user.appendingPathComponent("savedata")
         let local = try store.currentGameSave() == nil ? nil : SaveStore.normalInventory(live)
         var files = local?.files
@@ -187,6 +256,7 @@ struct CloudSaves: Sendable {
         if let local {
             candidates.append(CloudSaveVersion(version: 1, id: state.device, deviceName: L10n.key("This Mac (current saves)"), created: Date(), clock: localClock, files: local.files, bytes: local.bytes))
         }
+        try deadline.check()
         let frontier = candidates.filter { item in !candidates.contains { Self.dominates($0.clock, item.clock) } }
         let conflicts = Set(frontier.map(\.digest)).count > 1
         if conflicts && choice == nil {
@@ -207,13 +277,14 @@ struct CloudSaves: Sendable {
             // head owned by this device after an interrupted state-file write.
             var copied = Set<String>()
             for head in heads where head.digest != winner.digest && copied.insert(head.digest).inserted {
-                try coordinated(package(head.id)) { folder in
-                    let latest = try read(folder)
-                    guard latest.files == head.files, latest.clock == head.clock else { throw fail("Saves changed. Refresh and try again.") }
-                    let expected = Dictionary(uniqueKeysWithValues: head.files.map { ("savedata/" + $0.key, $0.value) })
-                    let existing = try store.backups().first { $0.label == "iCloud conflict backup" && $0.files == expected }
-                    if let existing { _ = try store.verify(existing) }
-                    else { _ = try store.backup(label: "iCloud conflict backup", source: folder, kinds: ["savedata"]) }
+                let copy = try fetch(head, by: deadline)
+                let expected = Dictionary(uniqueKeysWithValues: head.files.map { ("savedata/" + $0.key, $0.value) })
+                let existing = try store.backups().first { $0.label == "iCloud conflict backup" && $0.files == expected }
+                if let existing { _ = try store.verify(existing) }
+                else {
+                    try withExtendedLifetime(copy) {
+                        _ = try store.backup(label: "iCloud conflict backup", source: copy.folder, kinds: ["savedata"])
+                    }
                 }
             }
         }
@@ -224,10 +295,10 @@ struct CloudSaves: Sendable {
         var imported = false
         if winner.digest != localDigest {
             // Re-read under coordination before making the durable local backup.
-            try coordinated(package(winner.id)) { folder in
-                let latest = try read(folder)
-                guard latest.files == winner.files, latest.clock == winner.clock else { throw fail("Saves changed. Refresh and try again.") }
-                try store.restoreCloudNormal(folder.appendingPathComponent("savedata"), conflict: conflicts)
+            let copy = try fetch(winner, by: deadline)
+            try deadline.check()
+            try withExtendedLifetime(copy) {
+                try store.restoreCloudNormal(copy.saves, conflict: conflicts)
             }
             files = winner.files; imported = true
         }
@@ -237,20 +308,29 @@ struct CloudSaves: Sendable {
             merged[state.device] = max(merged[state.device, default: 0], ownRevision) + 1
             guard merged.count <= 64, merged.values.allSatisfy({ $0 < 1_000_000_000 }) else { throw fail("Invalid iCloud save state.") }
             let target = package(state.device)
-            try coordinated(target, writing: true) { url in
-                let stage = root.appendingPathComponent(".upload-" + UUID().uuidString)
-                defer { try? fm.removeItem(at: stage) }
-                try fm.createDirectory(at: stage, withIntermediateDirectories: false)
-                try fm.copyItem(at: live, to: stage.appendingPathComponent("savedata"))
-                let inventory = try SaveStore.normalInventory(stage.appendingPathComponent("savedata"))
-                guard inventory.files == files, inventory.bytes <= 256 * 1024 * 1024, files.count <= 10000,
-                      try SaveStore.normalInventory(live).files == files else { throw fail("Save changed during backup; nothing was replaced.") }
-                let record = CloudSaveVersion(version: 1, id: state.device, deviceName: String((Host.current().localizedName ?? "Mac").prefix(256)), created: Date(), clock: merged, files: files, bytes: inventory.bytes)
-                try JSONEncoder().encode(record).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
-                if fm.fileExists(atPath: url.path) {
-                    try ready(url)
-                    guard renameatx_np(AT_FDCWD, stage.path, AT_FDCWD, url.path, UInt32(RENAME_SWAP)) == 0 else { throw fail("Could not update iCloud saves. The previous copy was preserved.") }
-                } else { try fm.moveItem(at: stage, to: url) }
+            try deadline.check()
+            let copy = try CloudPayload(copying: live, expected: files)
+            guard try SaveStore.normalInventory(live).files == files else { throw fail("Save changed during backup; nothing was replaced.") }
+            try deadline.wait { [self, state, merged] in
+                try coordinated(target, writing: true) { url in
+                    try deadline.check()
+                    let stage = root.appendingPathComponent(".upload-" + UUID().uuidString)
+                    defer { try? fm.removeItem(at: stage) }
+                    try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+                    try fm.copyItem(at: copy.saves, to: stage.appendingPathComponent("savedata"))
+                    let inventory = try SaveStore.normalInventory(stage.appendingPathComponent("savedata"))
+                    guard inventory.files == files, inventory.bytes <= 256 * 1024 * 1024, files.count <= 10000 else { throw fail("Save changed during backup; nothing was replaced.") }
+                    let record = CloudSaveVersion(version: 1, id: state.device, deviceName: String((Host.current().localizedName ?? "Mac").prefix(256)), created: Date(), clock: merged, files: files, bytes: inventory.bytes)
+                    try JSONEncoder().encode(record).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
+                    if fm.fileExists(atPath: url.path) {
+                        try ready(url)
+                        try deadline.check()
+                        guard renameatx_np(AT_FDCWD, stage.path, AT_FDCWD, url.path, UInt32(RENAME_SWAP)) == 0 else { throw fail("Could not update iCloud saves. The previous copy was preserved.") }
+                    } else {
+                        try deadline.check()
+                        try fm.moveItem(at: stage, to: url)
+                    }
+                }
             }
         }
         state.clock = merged; state.digest = Self.digest(files)
@@ -258,7 +338,8 @@ struct CloudSaves: Sendable {
         try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
         let observedPackage = publish ? package(state.device) : package(heads.first(where: { $0.files == files })?.id ?? winner.id)
         let transfer: CloudTransferState
-        do { transfer = try transferStatus(observedPackage) }
+        do { transfer = try deadline.wait { try self.transferStatus(observedPackage) } }
+        catch is CloudSyncTimeout { throw CloudSyncTimeout() }
         catch { transfer = .failed(error.localizedDescription) }
         let message: String
         switch transfer {
