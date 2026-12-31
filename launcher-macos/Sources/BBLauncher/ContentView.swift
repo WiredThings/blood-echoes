@@ -1,70 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Everyday controls first; detailed settings stay in the Advanced drawer.
 import AppKit
-import Combine
 import SwiftUI
-
-struct ContentView: View {
-    @EnvironmentObject var model: LauncherModel
-    @Environment(\.openWindow) private var openWindow
-    @State private var advanced = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Form {
-                if model.repoCheck.level != .ok {
-                    RepositoryProblemSection()
-                }
-                GameSection()
-                LanguageSection()
-                BasicDisplaySection()
-                QuicksaveSection()
-                OnlineSection()
-                KeyLegend()
-                Section {
-                    Button {
-                        advanced.toggle()
-                    } label: {
-                        HStack {
-                            Image(systemName: advanced ? "chevron.down" : "chevron.right")
-                            Text(L10n.key("Advanced"))
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.key("Advanced"))
-                    .accessibilityValue(advanced ? L10n.key("Expanded") : L10n.key("Collapsed"))
-                }
-                if advanced {
-                    if model.prefs.renderer == "metal" { MetalOptimizationSection() }
-                    AdvancedGameSection()
-                    DisplaySection()
-                    FrameRateSection()
-                    UpscalerSection()
-                        .disabled(model.prefs.ultrawide)
-                    EffectsSection()
-                    PerformanceSection()
-                    ModsSection()
-                    PatchesSection()
-                    DeveloperSection()
-                }
-            }
-            .formStyle(.grouped)
-            .toggleStyle(.checkbox)
-            .disabled(model.isRunning || model.uiModBusy || model.saveBusy)
-
-            Divider()
-            PlayBar(showLog: { openWindow(id: "log") })
-        }
-        .frame(minWidth: 640, minHeight: 840)
-        .navigationTitle("Blood Echoes")
-        .navigationSubtitle(model.statusText)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            model.refreshChangedInputs()
-        }
-    }
-}
 
 struct LanguageSection: View {
     @EnvironmentObject var model: LauncherModel
@@ -111,13 +47,26 @@ struct LanguageSection: View {
 
 struct PlayBar: View {
     @EnvironmentObject var model: LauncherModel
-    let showLog: () -> Void
-
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(spacing: 20) {
+            if model.isRunning {
+                Button(action: model.stop) {
+                    Label(L10n.key("Stop"), systemImage: "stop.fill")
+                }
+                .buttonStyle(LaunchStyle(stop: true))
+                .keyboardShortcut(".", modifiers: .command)
+                .disabled(model.state == .stopping)
+            } else {
+                Button(action: model.play) {
+                    Label(L10n.key("Play"), systemImage: "play.fill")
+                }
+                .buttonStyle(LaunchStyle(stop: false))
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(!model.canRequestPlay)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Label {
-                    Text(model.statusText)
+                    Text(model.statusText).help(model.statusText)
                         .lineLimit(2)
                 } icon: {
                     if model.saveBusy {
@@ -139,53 +88,25 @@ struct PlayBar: View {
                             .monospacedDigit()
                     }
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.94))
+                    .shadow(color: .black, radius: 2)
                     ProgressView(value: Double(progress.percent), total: 100)
-                        .tint(progress.failed ? .red : .accentColor)
+                        .tint(progress.failed ? .red : LauncherTheme.gold)
                         .accessibilityLabel(L10n.key("Launch preparation"))
                         .accessibilityValue("\(progress.percent)%")
                         .help(L10n.key("Progress follows preparation stages, not elapsed time."))
-                } else {
-                    Text(detail)
+                } else if model.state != .idle {
+                    Text(detail).help(detail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
+                        .foregroundStyle(.white.opacity(0.94))
+                        .shadow(color: .black, radius: 2)
+                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
-            Button(action: showLog) {
-                Label(L10n.key("Log"), systemImage: "text.alignleft")
-            }
-            .controlSize(.large)
-            if model.isRunning {
-                Button(role: .destructive) {
-                    model.stop()
-                } label: {
-                    Label(L10n.key("Stop"), systemImage: "stop.fill")
-                        .frame(minWidth: 70)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.large)
-                .keyboardShortcut(".", modifiers: .command)
-                .disabled(model.state == .stopping)
-            } else {
-                Button {
-                    model.play()
-                } label: {
-                    Label(L10n.key("Play"), systemImage: "play.fill")
-                        .frame(minWidth: 70)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(!model.canRequestPlay)
-            }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(.bar)
+        .frame(height: 58)
     }
 
     private var detail: String {
@@ -225,7 +146,7 @@ struct PlayBar: View {
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
         case .idle:
-            if model.canPlay {
+            if model.canRequestPlay {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             } else {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
@@ -380,7 +301,7 @@ struct BasicDisplaySection: View {
         } footer: {
             Text(model.prefs.ultrawide
                  ? L10n.key("Ultrawide uses native rendering; upscaling is disabled.")
-                 : L10n.key("Resolution is the output size. Upscaling is in Advanced."))
+                 : L10n.key("Upscaling is available in Graphics."))
                 .foregroundStyle(.secondary)
         }
     }

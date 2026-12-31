@@ -29,7 +29,7 @@ enum L10n {
     }
     static var locale: Locale { Locale(identifier: language) }
 
-    private static let resources: Bundle = {
+    static let resources: Bundle = {
         // SwiftPM's generated accessor differs between native and Swift Build. Prefer the
         // app's embedded bundle so a relocated release never depends on the developer's path.
         if let url = Bundle.main.resourceURL?.appendingPathComponent("BBLauncher_BBLauncher.bundle"),

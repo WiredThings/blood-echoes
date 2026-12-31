@@ -601,3 +601,16 @@
 
 "Actual concurrency adapts to available memory." = "实际并发会随内存余量调整。";
 "iCloud timed out after 2 minutes. Play uses local saves. Retry in Save Manager or reopen the launcher." = "iCloud 同步等待已满 2 分钟。可用本机存档启动游戏。在存档管理中重试或重新打开启动器可恢复同步。";
+
+/* Launcher navigation */
+"Common" = "常用";
+"Settings" = "设置";
+"Manage" = "管理";
+"Mods & patches" = "模组与补丁";
+"Graphics" = "画质与性能";
+"Game files" = "游戏文件";
+"Diagnostics" = "诊断";
+"Display settings" = "显示设置";
+"Metal" = "Metal";
+"Upscaling is available in Graphics." = "可在「画质与性能」中设置超分辨率。";
+"Hotkeys" = "快捷键";

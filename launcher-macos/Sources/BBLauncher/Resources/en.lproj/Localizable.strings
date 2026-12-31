@@ -601,3 +601,16 @@
 
 "Actual concurrency adapts to available memory." = "Actual concurrency adapts to available memory.";
 "iCloud timed out after 2 minutes. Play uses local saves. Retry in Save Manager or reopen the launcher." = "iCloud timed out after 2 minutes. Play uses local saves. Retry in Save Manager or reopen the launcher.";
+
+/* Launcher navigation */
+"Common" = "Common";
+"Settings" = "Settings";
+"Manage" = "Manage";
+"Mods & patches" = "Mods & patches";
+"Graphics" = "Graphics";
+"Game files" = "Game files";
+"Diagnostics" = "Diagnostics";
+"Display settings" = "Display settings";
+"Metal" = "Metal";
+"Upscaling is available in Graphics." = "Upscaling is available in Graphics.";
+"Hotkeys" = "Keyboard shortcuts";

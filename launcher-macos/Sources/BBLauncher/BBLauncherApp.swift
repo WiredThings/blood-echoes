@@ -16,7 +16,8 @@ struct BBLauncherApp: App {
                 .environment(\.locale, L10n.locale)
                 .environmentObject(model)
         }
-        .defaultSize(width: 680, height: 860)
+        .defaultSize(width: 948, height: 684)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button(L10n.key("About Blood Echoes")) {
