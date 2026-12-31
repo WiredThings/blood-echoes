@@ -189,6 +189,31 @@ class Warm(unittest.TestCase):
    saved=self.load();self.assertIsNotNone(saved,tool)
    self.assertEqual(self.resume(saved)['status'],'unchanged-preparation-schedule-reused')
    self.assertIsNone(self.f.resume(bound=current),tool)
+ def test_module_flow_keeps_completed_schedule_without_relaxing_validation_or_f3(self):
+  from test_static_storage_preparation_contract import manifest
+  from module_product_schedule import VALIDATORS
+  tools=manifest();controller='launcher_game_modules.py'
+  readers=(*VALIDATORS,'module_product_schedule.py')
+  tools['runtime_tools'].update(dict.fromkeys(readers,'a'*64))
+  tools['runtime_tools'][controller]='51252d9ef9733b066fbc728531ca93d326ca9ca9704319bcc1f00c843ef09f89'
+  self.install_manifest(tools);self.bound=self.f.bound()
+  self.assertTrue(self.publish());self.assertTrue(self.f.publish(bound=self.bound))
+  tools['runtime_tools'][controller]='b'*64;self.install_manifest(tools)
+  current=self.f.bound()
+  self.assertNotEqual(self.bound,current)
+  self.assertEqual(quick.warm_binding(current),quick.warm_binding(self.bound))
+  self.assertIsNone(self.f.resume(bound=current))
+  self.assertEqual(self.resume(self.load())['status'],'unchanged-preparation-schedule-reused')
+  with patch.object(quick,'GPU_FLOW_PROTOCOL','changed-module-coverage'):
+   self.assertIsNone(self.load())
+  for reader in readers:
+   with self.subTest(reader=reader):
+    changed=copy.deepcopy(tools);changed['runtime_tools'][reader]='c'*64
+    self.install_manifest(changed);self.assertIsNone(self.load())
+    del changed['runtime_tools'][reader]
+    before=quick.gpu_preparation_contract(changed)
+    changed['runtime_tools'][controller]='d'*64
+    self.assertNotEqual(before,quick.gpu_preparation_contract(changed))
  def test_other_tools_unknown_tools_and_non_tool_manifest_fields_still_miss(self):
   manifest=self.tool_manifest();self.install_manifest(manifest);self.bound=self.f.bound();self.assertTrue(self.publish())
   variants=[]

@@ -3,6 +3,10 @@
 This controller consumes only the selected launch cache and the immutable static
 catalogue. It never treats a module result as a final PSO or as permission for a
 runtime-cache import. Unknown inputs remain explicit gaps for normal capture.
+
+Ordinary reuse of completed work follows GPU_FLOW_PROTOCOL in
+quick_restart_preparation. Bump it for changes to required module coverage,
+recipe dependencies or acceptance rules. Dispatch-only edits keep the protocol.
 """
 from pathlib import Path
 from game_module_admission import (verify_existing_module,_ref_identity,compiler_identity,module_input_identity,stage_input_identity,indexed_stage_module,verify_projection_association,projection_row,_read_module_inputs,_stage_input_identity)

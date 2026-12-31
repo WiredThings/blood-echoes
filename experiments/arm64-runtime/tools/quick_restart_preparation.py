@@ -39,6 +39,10 @@ GPU_DISPATCH_TOOLS=frozenset(('game_pso_queue.py','launcher_game_pso.py',
 # Concrete producers/decoders, unknown tools, sources, compile options and the
 # normal native domains remain separate dependencies below. F3 stays byte-bound.
 GPU_FLOW_PROTOCOL='required-inputs-and-static-runtime-records-v3'
+# Preserve the on-disk v3 identity of the last byte-bound controller (31225c2c).
+# This is a fixed wire value, never a list of allowed builds. Bump GPU_FLOW_PROTOCOL
+# for changes to module coverage, recipe selection or acceptance of completed work.
+MODULE_FLOW_V3='51252d9ef9733b066fbc728531ca93d326ca9ca9704319bcc1f00c843ef09f89'
 
 # This reader schedules already completed work; it does not generate MSL,
 # descriptors or machine code. Package admission still verifies its CURRENT
@@ -185,12 +189,8 @@ REVIEWED_MODULE_ADMISSION_SCHEDULE_ALIASES={
     # compiler inputs, admission or completion. Keep unrelated edits distinct.
     ('game_companion_modules.py','70fad602f52c627ae68145392ff638bd345bcfc6decff924568d2adbe5e9b083'):
     'd82b273ba0708cff7902f89cda62288fe87bde4ba82621254608ef39411ff49b',
-    ('launcher_game_modules.py','8569d32d569ad8413ee9776e9f3b529bc7f446e14a6b68624f3b721e32ef8164'):
-    'f42c2fb987acff3dad0c5114596211552c456daccc68d21dad4668af24188b88',
     ('game_pso_component.py','d9196be64f023e463293860261a3959976784d7da76e308116410743affe5875'):
     '98fa290c48008e191a28d55df3e79a78c8e077f837cef34db1f6256b554e628d',
-    ('launcher_game_modules.py','649aa5c299a812780a3d834b9270b9d5b3d3e79d3b299740dfb7c68069748782'):
-    'f42c2fb987acff3dad0c5114596211552c456daccc68d21dad4668af24188b88',
     # Cross-selection typed companion proof shares journal calls for already
     # admitted read sets. Complete inputs, native verification and publication
     # of previously completed schedules retain the same compiler contract.
@@ -311,6 +311,13 @@ def _gpu_compilation_manifest(manifest):
         projected['launcher_source_view.py']=digest(dict(schema=1,kind=source['kind']))
         if declared['schema']==2:
             projected['static_variant_store.py']=digest(dict(schema=1,kind=storage['kind']))
+            # Only a complete, admitted set of independent source and module
+            # readers can use the flow protocol. Keep their own identities,
+            # the raw package manifest and F3 binding intact.
+            if 'launcher_game_modules.py' in tools and 'module_product_schedule.py' in tools:
+                from module_product_schedule import VALIDATORS
+                if all(name in tools for name in VALIDATORS):
+                    projected['launcher_game_modules.py']=MODULE_FLOW_V3
         # This admitted capability changes which source proof can be routed.
         # The selected catalogue and actual compiler domains remain bound.
         fields={'gpu_preparation_code_contracts'}
