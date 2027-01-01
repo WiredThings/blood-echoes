@@ -78,3 +78,66 @@
              bbthd_add_game_headers(&plan.headers);
          }
          // Pull Content-Type out of headers
+--- a/gpu/bbnet/thd/thd_net.cpp
++++ b/gpu/bbnet/thd/thd_net.cpp
+@@ -27,2 +27,3 @@
+ #include <deque>
++#include <iterator>
+ #include <map>
+@@ -353,2 +354,23 @@
+ };
++// Bounds on what peers can make this process keep: datagrams the game has not read yet (per
++// socket; the oldest goes first, as a full kernel buffer would drop), and the sources heard from
++// (hole punching looks at the last 20 s; older entries go first once there are too many).
++constexpr std::size_t kMaxQueued = 256, kMaxHeard = 1024;
++constexpr auto kHeardKeep = std::chrono::seconds(60);
++// Under port->mu.
++void note_heard(UdpPort& port, std::uint64_t key) {
++    const auto now = std::chrono::steady_clock::now();
++    port.heard[key] = now;
++    if (port.heard.size() <= kMaxHeard) return;
++    for (auto it = port.heard.begin(); it != port.heard.end();) {
++        it = now - it->second > kHeardKeep ? port.heard.erase(it) : std::next(it);
++    }
++    while (port.heard.size() > kMaxHeard) {
++        auto oldest = port.heard.begin();
++        for (auto it = port.heard.begin(); it != port.heard.end(); ++it) {
++            if (it->second < oldest->second) oldest = it;
++        }
++        port.heard.erase(oldest);
++    }
++}
+ // A hole-punch probe: not a P2P datagram (no 0xff); the receiving port drops it.
+@@ -454,3 +476,3 @@
+                 std::lock_guard lk(port->mu);
+-                port->heard[source_key(sa.sin_addr.s_addr, sa.sin_port)] = std::chrono::steady_clock::now();
++                note_heard(*port, source_key(sa.sin_addr.s_addr, sa.sin_port));
+                 continue;
+@@ -477,3 +499,3 @@
+             std::lock_guard lk(port->mu);
+-            port->heard[source_key(sa.sin_addr.s_addr, sa.sin_port)] = std::chrono::steady_clock::now();
++            note_heard(*port, source_key(sa.sin_addr.s_addr, sa.sin_port));
+             auto it = hdr ? port->by_vport.find(dst) : port->by_vport.end();
+@@ -501,2 +523,3 @@
+             std::lock_guard lk(q->mu);
++            if (q->q.size() >= kMaxQueued) q->q.pop_front();
+             q->q.push_back(std::move(dg));
+--- a/gpu/bbnet/vendor/shadps4/shadnet/client.cpp
++++ b/gpu/bbnet/vendor/shadps4/shadnet/client.cpp
+@@ -48,10 +48,12 @@
+ // Returns the raw bytes ready for ParseFromString.
++// bbport: bounds in size_t. As int, a length of 2 GiB or more went negative, passed the check
++// and copied past the payload (the server's length field is not to be trusted).
+ std::string ShadNetClient::ExtractBlob(const std::vector<u8>& p, int pos) {
+-    if (pos + 4 > static_cast<int>(p.size()))
++    if (pos < 0 || static_cast<std::size_t>(pos) > p.size() || p.size() - pos < 4)
+         return {};
++    const std::size_t at = static_cast<std::size_t>(pos) + 4;
+     const u32 len = GetLE32(p.data() + pos);
+-    pos += 4;
+-    if (pos + static_cast<int>(len) > static_cast<int>(p.size()))
++    if (len > p.size() - at)
+         return {};
+-    return std::string(reinterpret_cast<const char*>(p.data() + pos), len);
++    return std::string(reinterpret_cast<const char*>(p.data() + at), len);
+ }
