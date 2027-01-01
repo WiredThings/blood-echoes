@@ -1,6 +1,7 @@
 """Idle-only eviction of rebuildable Metal and FEX binaries. Never follow receipt paths."""
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -213,7 +214,7 @@ _FEX_OUTPUT = re.compile(r'shard-[0-9a-f]{64}\.becc(?:\.seed)?|units-shard-[0-9a
                          r'(?:container(?:-records)?|plan)-[0-9a-f]{64}\.bin|container-index\.bin')
 
 
-def _fex_index(folder):
+def _fex_index(folder, *, retiring=False):
     """Only a completed v2 producer's own, still-pinned directory can retire."""
     from bbcpu_launch import state
     _owned(folder)
@@ -230,6 +231,15 @@ def _fex_index(folder):
     _owned(selected, False)
     pin = state(selected)
     original = ready['index']['state']
+    # A device number may change after remount. Only an already obsolete
+    # family, under its writer lock, may substitute a full index digest.
+    if not isinstance(original, list) or len(original) != len(pin):
+        raise ValueError('invalid FEX index state')
+    renumbered = retiring and original[1] != pin[1]
+    if renumbered:
+        if type(original[1]) is not int or original[1] <= 0 or pin[1] != folder.parent.stat().st_dev:
+            raise ValueError('unexpected FEX device')
+        original = [original[0], pin[1], *original[2:]]
     # A rename changes the filename and ctime, never the inode, size or mtime.
     if (ready['schema'] != 1 or ready['key'] != folder.name or producer['backend'] != 'fex'
             or producer['event'] != 'done' or producer['guest_executed'] is not False
@@ -238,6 +248,11 @@ def _fex_index(folder):
         raise ValueError('unrecognized FEX preparation')
     with open(selected, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as stream:
         header = stream.read(48)
+        if renumbered:
+            stream.seek(0)
+            if (hashlib.file_digest(stream, 'sha256').hexdigest() != ready['index'].get('sha256')
+                    or state(selected) != pin):
+                raise ValueError('obsolete FEX index changed')
     if header[:8] not in (b'BFXDIR01', b'BFXDIR02', b'BFXDIR03') or header[16:48].hex() != folder.name:
         raise ValueError('wrong FEX index key')
     return selected
@@ -246,7 +261,7 @@ def _fex_index(folder):
 def _discard_fex(folder, check):
     from fex_container import writer
     with writer(folder) as (_, fd):
-        index = _fex_index(folder)
+        index = _fex_index(folder, retiring=True)
         retired = '.retired-index.bin'
         check()
         if index.name != retired:

@@ -284,6 +284,36 @@ class FexRetention(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertFalse(list(self.old.glob('*.becc*')))
 
+    def change_device(self,folder,*,damage=False,replace=False):
+        p=folder/'ready.json'
+        st=p.stat()
+        r=json.loads(p.read_text())
+        r['index']['state'][1]+=1
+        if replace:r['index']['state'][2]+=1
+        if damage:r['index']['sha256']='0'*64
+        p.write_text(json.dumps(r))
+        os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
+
+    def test_retire_after_device_renumber(self):
+        self.change_device(self.old)
+        self.assertEqual(self.collect()['status'],'reclaimed')
+        self.assertFalse((self.old/'directory.bin').exists())
+        for folder in (self.current,self.rollback,self.alternate):
+            self.assertTrue((folder/'directory.bin').is_file())
+    def test_device_renumber_does_not_authorize_different_index(self):
+        for damage,replace in [(True,False),(False,True)]:
+            p=self.old/'ready.json';before=p.read_bytes();st=p.stat()
+            self.change_device(self.old,damage=damage,replace=replace)
+            with self.assertRaises(ValueError):self.collect()
+            self.assertTrue((self.old/'directory.bin').exists())
+            p.write_bytes(before)
+            os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
+
+    def test_device_renumber_keeps_current_strict(self):
+        self.change_device(self.current)
+        with self.assertRaises(ValueError):self.collect()
+        self.assertTrue((self.old/'directory.bin').exists())
+
     def test_missing_current_and_altered_old_receipts_fail_closed(self):
         for folder in [self.current,self.old]:
             path = folder/'ready.json'
