@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 import CryptoKit
-import Darwin
 
 struct CloudSyncTimeout: Error {}
 
@@ -191,32 +190,83 @@ struct CloudSaves: Sendable {
 
     private func package(_ device: String) -> URL { root.appendingPathComponent(device + ".bbechoessave") }
 
-    private func read(_ url: URL) throws -> CloudSaveVersion {
-        try coordinated(url) { folder in
-            try ready(folder)
-            let manifest = folder.appendingPathComponent("manifest.json")
-            try ready(manifest)
-            guard (try manifest.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 1024 * 1024 else { throw fail("Invalid iCloud save package.") }
-            let head = try JSONDecoder().decode(CloudSaveVersion.self, from: Data(contentsOf: manifest))
-            guard head.version == 1, UUID(uuidString: head.id) != nil, url.lastPathComponent == head.id + ".bbechoessave",
-                  head.deviceName.count <= 256, head.created.timeIntervalSince1970.isFinite,
-                  head.clock.count <= 64, head.clock[head.id, default: 0] > 0,
-                  head.clock.allSatisfy({ UUID(uuidString: $0.key) != nil && $0.value > 0 && $0.value < 1_000_000_000 }),
-                  head.bytes > 0, head.bytes <= 256 * 1024 * 1024, head.files.count <= 10000 else { throw fail("Invalid iCloud save package.") }
-            let data = folder.appendingPathComponent("savedata")
-            try ready(data)
-            guard let entries = fm.enumerator(at: data, includingPropertiesForKeys: nil) else { throw fail("Invalid iCloud save package.") }
-            for case let file as URL in entries { try ready(file) }
-            let inventory = try SaveStore.normalInventory(data)
-            guard inventory.files == head.files, inventory.bytes == head.bytes else { throw fail("iCloud save is incomplete or changed. Local saves were preserved.") }
-            return head
+    // The caller coordinates access. Only a previously acknowledged package
+    // on this Mac may have numbered siblings separated from the active files.
+    private func inspect(_ folder: URL, owner: CloudSaveState? = nil) throws -> (head: CloudSaveVersion, extras: [String]) {
+        try ready(folder)
+        let manifest = folder.appendingPathComponent("manifest.json")
+        try ready(manifest)
+        guard (try manifest.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 1024 * 1024 else { throw fail("Invalid iCloud save package.") }
+        let head = try JSONDecoder().decode(CloudSaveVersion.self, from: Data(contentsOf: manifest))
+        guard head.version == 1, UUID(uuidString: head.id) != nil, folder.lastPathComponent == head.id + ".bbechoessave",
+              head.deviceName.count <= 256, head.created.timeIntervalSince1970.isFinite,
+              head.clock.count <= 64, head.clock[head.id, default: 0] > 0,
+              head.clock.allSatisfy({ UUID(uuidString: $0.key) != nil && $0.value > 0 && $0.value < 1_000_000_000 }),
+              head.bytes > 0, head.bytes <= 256 * 1024 * 1024, head.files.count <= 10000 else { throw fail("Invalid iCloud save package.") }
+        let data = folder.appendingPathComponent("savedata")
+        try ready(data)
+        let mismatch = fail("iCloud save is incomplete or changed. Local saves were preserved.")
+        let declared = Set(head.files.keys.map { "savedata/" + $0 }).union(["manifest.json"])
+        var extras = [String]()
+        var ignored = Set<String>()
+        var scanError: Error?
+        guard let entries = fm.enumerator(at: folder, includingPropertiesForKeys: nil, errorHandler: { _, error in
+            scanError = error; return false
+        }) else { throw mismatch }
+        for case let file as URL in entries {
+            let kind = try file.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey])
+            guard kind.isSymbolicLink != true else { throw fail("Save folders must not contain symbolic links.") }
+            let path = file.pathComponents.suffix(entries.level).joined(separator: "/")
+            let name = file.lastPathComponent
+            if kind.isDirectory == true {
+                guard path == "savedata" || path.hasPrefix("savedata/") else { throw mismatch }
+                try ready(file)
+            } else if name == ".DS_Store" || declared.contains(path) {
+                try ready(file)
+            } else {
+                let plain = name.replacingOccurrences(of: #" ([2-9]|[1-9][0-9]+)([.][^./]+)?$"#, with: "$2", options: .regularExpression)
+                guard owner?.device == head.id, kind.isRegularFile == true, plain != name,
+                      declared.contains(String(path.dropLast(name.count)) + plain),
+                      try file.resourceValues(forKeys: [.ubiquitousItemHasUnresolvedConflictsKey]).ubiquitousItemHasUnresolvedConflicts != true else { throw mismatch }
+                if path.hasPrefix("savedata/") {
+                    ignored.insert(String(path.dropFirst("savedata/".count)))
+                }
+                extras.append(path)
+            }
+        }
+        if let scanError { throw scanError }
+        if !extras.isEmpty {
+            guard owner?.clock == head.clock, owner?.digest == head.digest else { throw mismatch }
+        }
+        let inventory = try SaveStore.normalInventory(data, excluding: ignored)
+        guard inventory.files == head.files, inventory.bytes == head.bytes else { throw mismatch }
+        return (head, extras)
+    }
+
+    private func read(_ url: URL, owner: CloudSaveState, by deadline: CloudDeadline) throws -> CloudSaveVersion {
+        let first = try coordinated(url) { try inspect($0, owner: owner) }
+        guard !first.extras.isEmpty else { return first.head }
+        // Recheck under the common parent lock. Keep every alternate byte,
+        // even if a numbered copy differs or is still a cloud placeholder.
+        return try coordinated(root, writing: true) { parent in
+            let folder = parent.appendingPathComponent(url.lastPathComponent)
+            let checked = try inspect(folder, owner: owner)
+            let recovery = parent.appendingPathComponent("Recovered-" + UUID().uuidString)
+            for path in checked.extras {
+                try deadline.check()
+                let target = recovery.appendingPathComponent(path)
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try deadline.check()
+                try fm.moveItem(at: folder.appendingPathComponent(path), to: target)
+            }
+            return try inspect(folder).head
         }
     }
 
     private func fetch(_ head: CloudSaveVersion, by deadline: CloudDeadline) throws -> CloudPayload {
         try deadline.wait { [self] in
             try coordinated(package(head.id)) { folder in
-                let latest = try read(folder)
+                let latest = try inspect(folder).head
                 guard latest.files == head.files, latest.clock == head.clock else { throw fail("Saves changed. Refresh and try again.") }
                 try deadline.check()
                 return try CloudPayload(copying: folder.appendingPathComponent("savedata"), expected: head.files)
@@ -239,10 +289,10 @@ struct CloudSaves: Sendable {
                   state.clock.allSatisfy({ UUID(uuidString: $0.key) != nil && $0.value > 0 && $0.value < 1_000_000_000 }) else { throw fail("Invalid iCloud save state.") }
             if state.root != root.standardizedFileURL.path { state = CloudSaveState(root: root.standardizedFileURL.path) }
         } else { state = CloudSaveState(root: root.standardizedFileURL.path) }
-        let heads = try deadline.wait { [self] in
+        let heads = try deadline.wait { [self, state] in
             let urls = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { $0.pathExtension == "bbechoessave" }
             guard urls.count <= 64 else { throw fail("Too many iCloud save devices. Local saves were preserved.") }
-            return try urls.map { try deadline.check(); return try read($0) }
+            return try urls.map { try deadline.check(); return try read($0, owner: state, by: deadline) }
         }
         let live = store.user.appendingPathComponent("savedata")
         let local = try store.currentGameSave() == nil ? nil : SaveStore.normalInventory(live)
@@ -314,19 +364,20 @@ struct CloudSaves: Sendable {
             try deadline.wait { [self, state, merged] in
                 try coordinated(target, writing: true) { url in
                     try deadline.check()
-                    let stage = root.appendingPathComponent(".upload-" + UUID().uuidString)
-                    defer { try? fm.removeItem(at: stage) }
-                    try fm.createDirectory(at: stage, withIntermediateDirectories: false)
-                    try fm.copyItem(at: copy.saves, to: stage.appendingPathComponent("savedata"))
-                    let inventory = try SaveStore.normalInventory(stage.appendingPathComponent("savedata"))
+                    // Build outside Drive so it only sees the finished package.
+                    let stage = copy.folder
+                    let inventory = try SaveStore.normalInventory(copy.saves)
                     guard inventory.files == files, inventory.bytes <= 256 * 1024 * 1024, files.count <= 10000 else { throw fail("Save changed during backup; nothing was replaced.") }
                     let record = CloudSaveVersion(version: 1, id: state.device, deviceName: String((Host.current().localizedName ?? "Mac").prefix(256)), created: Date(), clock: merged, files: files, bytes: inventory.bytes)
                     try JSONEncoder().encode(record).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
+                    let previous = heads.first { $0.id == state.device }
                     if fm.fileExists(atPath: url.path) {
-                        try ready(url)
+                        let current = try inspect(url).head
+                        guard current.clock == previous?.clock, current.files == previous?.files else { throw fail("Saves changed. Refresh and try again.") }
                         try deadline.check()
-                        guard renameatx_np(AT_FDCWD, stage.path, AT_FDCWD, url.path, UInt32(RENAME_SWAP)) == 0 else { throw fail("Could not update iCloud saves. The previous copy was preserved.") }
+                        _ = try fm.replaceItemAt(url, withItemAt: stage)
                     } else {
+                        guard previous == nil else { throw fail("Saves changed. Refresh and try again.") }
                         try deadline.check()
                         try fm.moveItem(at: stage, to: url)
                     }

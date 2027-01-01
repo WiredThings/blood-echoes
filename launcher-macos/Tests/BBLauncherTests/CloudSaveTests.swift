@@ -363,4 +363,70 @@ final class CloudSaveTests: XCTestCase {
             XCTAssertEqual(try SaveStore.inventory(root).files, before)
         }
     }
+
+    func testNumberedCopiesPreservedSeparatelyOnlyForAcknowledgedOwner() throws {
+        try fixture { a, b, root in
+            _ = try sync(a, root)
+            let active = try XCTUnwrap(fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.pathExtension == "bbechoessave" })
+            let before = try SaveStore.inventory(active).files
+            let copies = ["manifest 2.json", "savedata/1/CUSA00207/SPRJ0005/userdata0000 3"]
+            for path in copies { try Data(path.utf8).write(to: active.appendingPathComponent(path)) }
+            let dirty = try SaveStore.inventory(root).files
+            XCTAssertThrowsError(try sync(b, root))
+            XCTAssertEqual(try SaveStore.inventory(root).files, dirty)
+            XCTAssertFalse(try sync(a, root).imported)
+            XCTAssertEqual(try SaveStore.inventory(active).files, before)
+            let recovered = try XCTUnwrap(fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix("Recovered-") })
+            for path in copies { XCTAssertEqual(try Data(contentsOf: recovered.appendingPathComponent(path)), Data(path.utf8)) }
+            try progress("new local", a)
+            _ = try sync(a, root)
+            XCTAssertEqual(try SaveStore.normalInventory(active.appendingPathComponent("savedata")).files, try contents(a))
+            let after = try SaveStore.inventory(root).files
+            _ = try sync(a, root)
+            XCTAssertEqual(try SaveStore.inventory(root).files, after)
+        }
+    }
+
+    func testNumberedCopiesNeverMaskUnknownFilesLinksOrDamagedPrimary() throws {
+        try fixture { a, _, root in
+            _ = try sync(a, root)
+            let active = try XCTUnwrap(fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.pathExtension == "bbechoessave" })
+            let data = active.appendingPathComponent("savedata/1/CUSA00207/SPRJ0005")
+            let primary = data.appendingPathComponent("userdata0000")
+            let alternate = data.appendingPathComponent("userdata0000 2")
+            try progress("latest local", a)
+            let latest = try contents(a)
+            try fm.createSymbolicLink(at: alternate, withDestinationURL: primary)
+            XCTAssertThrowsError(try sync(a, root))
+            XCTAssertTrue(try alternate.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true)
+            try fm.removeItem(at: alternate)
+            try fm.copyItem(at: primary, to: alternate)
+            let unknown = data.appendingPathComponent("unknown 2")
+            try Data("unknown".utf8).write(to: unknown)
+            XCTAssertThrowsError(try sync(a, root))
+            try fm.removeItem(at: unknown)
+            try Data("bad".utf8).write(to: primary)
+            let before = try SaveStore.inventory(root).files
+            XCTAssertThrowsError(try sync(a, root))
+            XCTAssertEqual(try SaveStore.inventory(root).files, before)
+            XCTAssertEqual(try contents(a), latest)
+        }
+    }
+
+    func testStaleOwnerRecordCannotSeparateNumberedFiles() throws {
+        try fixture { a, _, root in
+            _ = try sync(a, root)
+            let file = a.directory.appendingPathComponent("cloud-state.json")
+            let old = try Data(contentsOf: file)
+            try progress("later", a)
+            _ = try sync(a, root)
+            try old.write(to: file, options: .atomic)
+            let active = try XCTUnwrap(fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.pathExtension == "bbechoessave" })
+            try fm.copyItem(at: active.appendingPathComponent("manifest.json"), to: active.appendingPathComponent("manifest 10.json"))
+            let before = try SaveStore.inventory(root).files
+            XCTAssertThrowsError(try sync(a, root))
+            XCTAssertEqual(try SaveStore.inventory(root).files, before)
+            XCTAssertEqual(try Data(contentsOf: file), old)
+        }
+    }
 }

@@ -177,7 +177,7 @@ struct SaveStore: Sendable {
         return try operation()
     }
 
-    static func inventory(_ root: URL) throws -> (files: [String: String], bytes: Int64) {
+    static func inventory(_ root: URL, excluding ignored: Set<String> = []) throws -> (files: [String: String], bytes: Int64) {
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .fileSizeKey]
         guard try root.resourceValues(forKeys: keys).isSymbolicLink != true else {
@@ -197,13 +197,14 @@ struct SaveStore: Sendable {
             guard values.isRegularFile == true, !path.lastPathComponent.hasSuffix(".bbtmp") else {
                 throw OnlineError(message: L10n.key("Save files are incomplete or unsupported."))
             }
+            let relative = path.pathComponents.suffix(entries.level).joined(separator: "/")
+            if ignored.contains(relative) { continue }
             let handle = try FileHandle(forReadingFrom: path)
             var hash = SHA256()
             do {
                 while let part = try handle.read(upToCount: 1024 * 1024), !part.isEmpty { hash.update(data: part) }
                 try handle.close()
             } catch { try? handle.close(); throw error }
-            let relative = path.pathComponents.suffix(entries.level).joined(separator: "/")
             files[relative] = hash.finalize().map { String(format: "%02x", $0) }.joined()
             bytes += Int64(values.fileSize ?? 0)
         }
@@ -288,8 +289,8 @@ struct SaveStore: Sendable {
         try replaceCheckpointsWithCurrent()
     }
 
-    static func normalInventory(_ source: URL) throws -> (files: [String: String], bytes: Int64) {
-        let value = try inventory(source)
+    static func normalInventory(_ source: URL, excluding ignored: Set<String> = []) throws -> (files: [String: String], bytes: Int64) {
+        let value = try inventory(source, excluding: ignored)
         let titles = Set(value.files.keys.compactMap { path -> String? in
             let parts = path.split(separator: "/")
             return parts.count > 3 && parts[0] == "1" && String(parts[1]).range(of: "^CUSA[0-9]{5}$", options: .regularExpression) != nil ? String(parts[1]) : nil
