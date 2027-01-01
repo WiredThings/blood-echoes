@@ -69,7 +69,8 @@ int runtime_memory_host_access_now_allowed(uintptr_t,int);
 #endif
 int runtime_memory_exclude(uintptr_t start, uintptr_t end);
 void runtime_memory_gpu_protect(uintptr_t address, uint64_t size, int read, int write);
-void runtime_memory_trap(uintptr_t address, uint64_t size, unsigned reason, int on);
+void runtime_memory_trap_seq(uintptr_t, uint64_t, unsigned, int, uint64_t, int);
+unsigned runtime_memory_trap_reasons(uintptr_t);
 typedef void (*RuntimeGpuRange)(uintptr_t address, uint64_t size);
 void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap,
                                   RuntimeGpuRange invalidate);
@@ -117,7 +118,7 @@ constexpr u64 SharePage = 16384; // shared mappings are whole 16 KiB pages, even
 
 struct State {
     ControlBlock* control = nullptr;
-    std::unique_ptr<Channel> channel, protect;
+    std::unique_ptr<Channel> channel, protect, locked;
     int pool_fd = -1;
     u64 pool_bytes = 0, host_offset = 0, host_next = 0, host_end = 0;
     pid_t child = -1;
@@ -412,7 +413,13 @@ void ApplyProtect(const ProtectArgs& args) {
                          static_cast<unsigned long long>(args.size));
             return;
         }
-        runtime_memory_trap(args.address, args.size, args.read & ~ProtectTrap, args.write ? 1 : 0);
+        const auto reason = args.read & ~(ProtectTrap | ProtectLift);
+        const bool lift = (args.read & ProtectLift) != 0;
+        if (lift && (args.write || (reason & ~LiftableWrites))) {
+            std::fputs("ARM rejected unsafe trap lift\n", stderr);
+            std::_Exit(BB_ARM_EXIT_HLE_FAULT);
+        }
+        runtime_memory_trap_seq(args.address, args.size, reason, args.write != 0, args.seq, lift);
     } else {
         runtime_memory_gpu_protect(args.address, args.size, int(args.read), int(args.write));
     }
@@ -604,12 +611,14 @@ bool Init(const BbGpuConfig& config) {
     g.control = static_cast<ControlBlock*>(at);
     Channel::Init(&g.control->channel);
     Channel::Init(&g.control->protect);
+    Channel::Init(&g.control->locked);
     new (&g.control->state) SharedState{};
     new (&g.control->lifetime) LifetimeShared{};
     new (&g.control->live_payload) LivePayloadShared{};
     BbResourceLifetime::Get().SetObserver(PublishLifetime);
     g.channel = std::make_unique<Channel>(&g.control->channel, Side::Frontend);
     g.protect = std::make_unique<Channel>(&g.control->protect, Side::Frontend);
+    g.locked = std::make_unique<Channel>(&g.control->locked, Side::Frontend);
 
     if (!Spawn()) {
         return false;
@@ -921,12 +930,13 @@ int HandleFault(void* context, void* address) {
     for (unsigned page = 0; page < count; ++page) {
         const FaultArgs args{blockers[page], BbPortable::Rip(context),
                              Common::IsWriteError(context) ? 1u : 0u,
-                             runtime_memory_lock_held() ? 1u : 0u};
+                             runtime_memory_lock_held() ? 1u : 0u,
+                             runtime_memory_trap_reasons(blockers[page]), 0};
         FaultReply reply{};
         {
             // Only the synchronous RPC wait delegates payload access. The
             // original mutator serial remains held and unique is reacquired
-            // on this same thread before applying the reply or resuming.
+            // on this same thread before resuming. Only page protection is served inside Call.
             std::optional<BbPayload::Gate::FaultPause> payload_fault_pause;
             static const bool payload_gate=[] {const char* e=std::getenv("BB_ARM_PAYLOAD_GATE");return e&&e[0]=='1';}();
             if(payload_gate&&BbPayload::Gate::CurrentMutation()) {
@@ -936,10 +946,17 @@ int HandleFault(void* context, void* address) {
                 }
                 payload_fault_pause.emplace(BbPayload::Get());
             }
-            g.channel->Call(MsgWriteFault, &args, sizeof(args), &reply, sizeof(reply));
-        }
-        for (u32 i = 0; i < std::min(reply.count, MaxFaultProtects); ++i) {
-            ApplyProtect(reply.protects[i]);
+            Channel& channel = args.lock_held ? *g.locked : *g.channel;
+            const auto size = channel.Call(MsgWriteFault, &args, sizeof(args), &reply, sizeof(reply),
+                [](const Message& m, auto&& answer) {
+                    if (m.type != MsgProtect || m.size != sizeof(ProtectArgs)) {
+                        std::_Exit(BB_ARM_EXIT_HLE_FAULT);
+                    }
+                    ApplyProtect(Payload<ProtectArgs>(m));
+                    const ResultReply ok{};
+                    answer(&ok, sizeof(ok));
+                });
+            if (size != sizeof(reply)) return 0;
         }
         if(!reply.handled)std::fprintf(stderr,"ARM GPU FAULT rejected address=%#llx write=%d page=%#llx rip=%#llx\n",(unsigned long long)addr,Common::IsWriteError(context),(unsigned long long)blockers[page],(unsigned long long)BbPortable::Rip(context));
         handled = handled && reply.handled;

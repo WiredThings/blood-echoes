@@ -43,6 +43,8 @@ struct ControlBlock {
     alignas(4096) LifetimeShared lifetime;
     // Appended, old Released fields retain their meaning and offsets.
     alignas(64) LivePayloadShared live_payload;
+    // Keep a lock holder out of the main fault queue (bbport d461e505).
+    ChannelLayout locked;
 };
 static_assert(sizeof(ControlBlock) <= ControlBytes);
 static_assert(ControlBytes % 16384 == 0 && HostSpanBytes % 16384 == 0);

@@ -12,7 +12,7 @@
 
 namespace BbRemote {
 
-inline constexpr std::uint32_t ProtocolVersion = 0x4d540007;
+inline constexpr std::uint32_t ProtocolVersion = 0x4d540008;
 
 enum Msg : std::uint32_t {
     // ---- game process -> GPU process ----
@@ -128,10 +128,15 @@ struct MirrorProtectArgs {
 struct ProtectArgs {
     std::uint64_t address, size;
     std::uint32_t read, write;
+    std::uint64_t seq = 0;
 };
 /// ProtectArgs.read with this bit: a write trap (runtime_memory_trap) rather than a protection;
 /// the rest of `read` is the trap's reason and `write` is 1 (on) or 0 (off).
 inline constexpr std::uint32_t ProtectTrap = 0x80000000u;
+inline constexpr std::uint32_t ProtectLift = 0x40000000u;
+// Only clean write watchers may be lifted this way. Query and VRAM read traps
+// must go through their local owners, including read-arm and retirement leases.
+inline constexpr std::uint32_t LiftableWrites = 1u | 2u;
 struct ResultReply {
     std::int32_t result;
     std::uint32_t pad;
@@ -143,16 +148,14 @@ struct ValueArgs {
 struct FaultArgs {
     std::uint64_t address, rip;
     std::uint32_t is_write;
-    std::uint32_t lock_held; ///< the faulting thread holds the runtime's lock (it faulted in it)
+    std::uint32_t lock_held;
+    std::uint32_t reasons;
+    std::uint32_t pad;
 };
-/// With lock_held, the protections the GPU side decided while handling the fault: the faulting
-/// thread applies them itself (the protection thread would wait for that lock). Otherwise they
-/// were applied through MsgProtect before the reply, in order with everyone else's.
-inline constexpr std::uint32_t MaxFaultProtects = 160;
+// bbport bb19059f: the faulting thread has acknowledged each change before return.
 struct FaultReply {
     std::int32_t handled;
-    std::uint32_t count;
-    ProtectArgs protects[MaxFaultProtects];
+    std::uint32_t pad;
 };
 
 struct InitArgs {
@@ -244,9 +247,8 @@ struct StatsArgs {
 static_assert(sizeof(HelloArgs) == 80 && sizeof(HelloReply) == 16 + 16 * MaxTakenRanges &&
               sizeof(MapArgs) == 40 &&
               sizeof(RangeArgs) == 16 && sizeof(MirrorProtectArgs) == 24 &&
-              sizeof(ProtectArgs) == 24 && sizeof(ResultReply) == 8 && sizeof(ValueArgs) == 8);
-static_assert(sizeof(FaultArgs) == 24 && sizeof(FaultReply) == 8 + 24 * MaxFaultProtects &&
-              sizeof(FaultReply) <= 4096);
+              sizeof(ProtectArgs) == 32 && sizeof(ResultReply) == 8 && sizeof(ValueArgs) == 8);
+static_assert(sizeof(FaultArgs) == 32 && sizeof(FaultReply) == 8);
 static_assert(sizeof(InitArgs) == 16 + 128 + 32 + 1024 && sizeof(SubmitGfxArgs) == 32 &&
               sizeof(SubmitAscArgs) == 16 && sizeof(ComputeQueueArgs) == 24);
 static_assert(sizeof(VoArgs) == 8 && sizeof(VoRegisterArgs) == 16 + 40 + 128 &&

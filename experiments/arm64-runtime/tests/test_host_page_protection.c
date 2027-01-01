@@ -50,6 +50,20 @@ int main(void){
  if(!(preserved&&released&&neighbor)){munmap(p,32768);return 7;}
 #ifndef BB_OLD_HOST_PROTECTION
  uintptr_t at=(uintptr_t)p,pages[4];
+ // A delayed lift can clear stale write watchers, never a later owner or a read trap.
+ runtime_memory_trap_seq(at,8192,2,1,1,0);
+ runtime_memory_trap_seq(at+4096,4096,2,1,2,0);
+ runtime_memory_trap_seq(at,8192,2,0,1,1);
+ assert(!runtime_memory_trap_reasons(at) && runtime_memory_trap_reasons(at+4096)==2);
+ runtime_memory_trap_seq(at+4096,4096,2,0,0,1);
+ assert(runtime_memory_trap_reasons(at+4096)==2 && !writable(p));
+ runtime_memory_trap_seq(at+4096,4096,2,0,2,1);
+ assert(writable(p));
+ runtime_memory_trap(at,4096,32|16,1);
+ runtime_memory_trap_seq(at,4096,32|16,0,3,1);
+ assert(runtime_memory_trap_reasons(at)==(32|16));
+ runtime_memory_trap(at,4096,32|16,0);
+ assert(writable(p));
  runtime_memory_gpu_protect(at,16384,1,0);
  runtime_memory_gpu_protect(at,4096,1,1);
  unsigned n=runtime_memory_host_fault_pages(at+17,1,pages,4);assert(n==3);

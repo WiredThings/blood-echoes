@@ -74,6 +74,8 @@ s32 PS4_SYSV_ABI sceVideoOutUnregisterBuffers(s32 handle, s32 attributeIndex);
 
 namespace BbRemote::Back {
 
+void ForwardProtect(const ProtectArgs& args);
+
 namespace VO = Libraries::VideoOut;
 static_assert(sizeof(VO::FlipStatus) == FlipStatusBytes);
 static_assert(sizeof(VO::SceVideoOutVblankStatus) == VblankStatusBytes);
@@ -90,7 +92,7 @@ struct State {
     int pool_fd = -1;
     u64 pool_bytes = 0;
     ControlBlock* control = nullptr;
-    std::unique_ptr<Channel> channel, protect;
+    std::unique_ptr<Channel> channel, protect, locked;
     MemoryMirror guest, low;
     VmaTable table;
     std::mutex hook_mutex;
@@ -143,19 +145,17 @@ bool RemoteReclaim(BbResourceLifetime::Tracker& tracker,BbResourceLifetime::Tag 
     return ReclaimWithLifetimeLease(g.control->lifetime,tracker,tag,address,size,age,reclaim);
 }
 
-/// A write fault from a thread holding the runtime's lock: its protections go back with the reply.
-thread_local std::vector<ProtectArgs>* collected_protects = nullptr;
+// bbport bb19059f / d461e505. The handler asks the waiting thread to apply
+// protections immediately. No second RPC to a thread waiting on its lock.
+thread_local Channel::Reply* fault_reply = nullptr;
+struct FaultScope {
+    explicit FaultScope(Channel::Reply& reply) { fault_reply = &reply; }
+    ~FaultScope() { fault_reply = nullptr; }
+};
 
-/// Write traps (runtime_memory_trap, bbport 0.5): the game process keeps the page protections
-/// (and its own table of reasons, which is the one that counts); this process keeps a copy of the
-/// reasons for its GPU code's questions, one byte per 4 KiB page below TrapLimit, set by its own
-/// trap calls and cleared where the game's mappings change, as runtime_memory.c's trap_forget.
-/// Limits: the copy can briefly differ from the game's (a trap set while a remap is on its way,
-/// a trap lifted here before the game lifts it), and WriteFault doesn't run the image, mirror
-/// and VRAM trap handlers. On macOS that is unreachable as shipped: Image, Mirror and VramData
-/// need BB_GUEST_IN_PLACE, which BbGuestMemory keeps off there; only BB_OCCLUSION_READ_TRACE=1
-/// (diagnostics) sets QueryReads. Make the game's table the only one before any of those runs
-/// with the native GPU process.
+// The game owns the actual protections. Keep our existing copy, including
+// local transactional read owners. Never wait for an IPC reply under trap_mutex.
+u64 trap_sequence = 0; // guarded by trap_mutex
 constexpr u64 TrapLimit = 1ull << 40;
 std::atomic<u8*> trap_reasons{nullptr};
 std::mutex trap_mutex;
@@ -444,10 +444,20 @@ void CallHook(GpuRange State::*which, const RangeArgs& args) {
     }
 }
 
-void WriteFault(const Message& message, auto&& reply) {
+void WriteFault(const Message& message, Channel::Reply& reply) {
+    if (!reply.CanAsk() || message.size != sizeof(FaultArgs)) return;
     const auto args = Payload<FaultArgs>(message);
-    std::vector<ProtectArgs> protects;
-    collected_protects = args.lock_held ? &protects : nullptr;
+    const FaultScope scope{reply};
+    unsigned stale = 0;
+    u64 seq = 0;
+    if (args.address < TrapLimit && (args.reasons & LiftableWrites)) {
+        std::scoped_lock lock{trap_mutex};
+        stale = args.reasons & LiftableWrites & ~MemoryTrapReasons(args.address);
+        seq = trap_sequence;
+    }
+    if (stale) {
+        ForwardProtect({args.address & ~u64(4095), 4096, ProtectTrap | ProtectLift | stale, 0, seq});
+    }
     int handled = 0;
     if (auto* rasterizer = Core::Memory::Instance()->GetRasterizer()) {
         // As page_manager.cpp's GuestFaultSignalHandler: pages trapped for reads too go to the
@@ -463,17 +473,9 @@ void WriteFault(const Message& message, auto&& reply) {
                                     : rasterizer->ReadMemory(args.address, 8, false);
         }
     }
-    collected_protects = nullptr;
-    FaultReply out{};
-    out.handled = handled;
-    out.count = u32(std::min<std::size_t>(protects.size(), MaxFaultProtects));
-    std::copy_n(protects.begin(), out.count, out.protects);
-    // More than fit (not expected): the rest as calls.
-    for (std::size_t i = out.count; i < protects.size(); ++i) {
-        ResultReply result{};
-        g.protect->Call(MsgProtect, &protects[i], sizeof(ProtectArgs), &result, sizeof(result));
-    }
-    reply(&out, u32(offsetof(FaultReply, protects) + out.count * sizeof(ProtectArgs)));
+    // A rejected read owner must never be hidden by an unrelated stale write watcher.
+    const FaultReply out{handled || (args.is_write && stale && stale == args.reasons) ? 1 : 0, 0};
+    reply(&out, sizeof(out));
 }
 
 std::span<const u32> InlineCommands(const u32* words, u32 count) {
@@ -704,6 +706,15 @@ void Handle(const Message& message, auto&& reply) {
     }
 }
 
+void LockedFaultThread() {
+    Common::SetCurrentThreadName("bb:locked-fault");
+    for (;;) {
+        g.locked->ReceiveOne([](const Message& message, auto&& reply) {
+            if (message.type == MsgWriteFault) WriteFault(message, reply);
+        }, [] { return false; });
+    }
+}
+
 void ReaderThread() {
     Common::SetCurrentThreadName("bb:remote");
     for (;;) {
@@ -866,7 +877,8 @@ int Main(int argc, char** argv) {
     g.control = static_cast<ControlBlock*>(at);
     g.channel = std::make_unique<Channel>(&g.control->channel, Side::Backend);
     g.protect = std::make_unique<Channel>(&g.control->protect, Side::Backend);
-    if (!g.channel->Valid() || !g.protect->Valid()) {
+    g.locked = std::make_unique<Channel>(&g.control->locked, Side::Backend);
+    if (!g.channel->Valid() || !g.protect->Valid() || !g.locked->Valid()) {
         std::fprintf(stderr, "GPU process: the control block is not initialized\n");
         return 5;
     }
@@ -905,6 +917,7 @@ int Main(int argc, char** argv) {
     Platform::IrqController::forward = [](Platform::InterruptId irq) { Irq(u32(irq)); };
     std::printf("GPU process: native (page size %ld), guest memory reserved\n",
                 sysconf(_SC_PAGESIZE));
+    std::thread(LockedFaultThread).detach();
     std::thread(ReaderThread).detach();
 #ifdef __APPLE__
     bbgpu_main_thread_loop(); // Cocoa: the window and its events belong to the main thread
@@ -1024,7 +1037,7 @@ bool RetireReadProtection(BbPayload::Origin origin,u64 address,u64 size,
  // Serialize local reason owners until the authoritative retirement is applied.
  // Never call MemoryTrap/ForwardProtect here: a later frontend owner may already
  // have reasserted 32 as soon as its original lease ended.
- if(collected_protects)return false;
+ if(fault_reply)return false;
  u8*table=TrapTable();if(!table)return false;
  std::unique_lock held{trap_mutex,std::try_to_lock};if(!held.owns_lock())return false;
  // Preconstruct the synchronization callback before the frontend lease starts.
@@ -1110,14 +1123,17 @@ void MemoryReadBacking(uintptr_t address, void* data, u64 size) {
     }
 }
 
-/// A protection or trap for the game process to apply: with the reply of the fault being handled
-/// on this thread, or now.
 void ForwardProtect(const ProtectArgs& args) {
-    if (collected_protects) {
-        collected_protects->push_back(args);
+    ResultReply result{};
+    if (fault_reply) {
+        static_assert(sizeof(args) <= MaxAskPayload);
+        if (fault_reply->Ask(MsgProtect, &args, sizeof(args), &result, sizeof(result)) != sizeof(result)
+            || result.result != 0) {
+            std::fputs("GPU fault protection was not acknowledged\n", stderr);
+            std::_Exit(BB_ARM_EXIT_HLE_FAULT);
+        }
         return;
     }
-    ResultReply result{};
     g.protect->Call(MsgProtect, &args, sizeof(args), &result, sizeof(result));
 }
 
@@ -1126,7 +1142,7 @@ void MemoryGpuProtect(uintptr_t address, u64 size, int read, int write) {
 }
 
 void MemoryTrap(uintptr_t address, u64 size, unsigned reason, int on) {
-    if (!size || address >= TrapLimit || address + size < address || (reason & ProtectTrap)) {
+    if (!size || address >= TrapLimit || address + size < address || (reason & (ProtectTrap | ProtectLift))) {
         return;
     }
     u8* table = TrapTable();
@@ -1134,15 +1150,17 @@ void MemoryTrap(uintptr_t address, u64 size, unsigned reason, int on) {
         return;
     }
     const u64 end = std::min<u64>(address + size, TrapLimit);
+    u64 seq;
     {
         std::scoped_lock lock{trap_mutex};
+        seq = ++trap_sequence;
         for (u64 page = address >> 12; page <= (end - 1) >> 12; ++page) {
             const u8 old = table[page];
             __atomic_store_n(&table[page], on ? u8(old | reason) : u8(old & ~reason),
                              __ATOMIC_RELEASE);
         }
     }
-    ForwardProtect(ProtectArgs{address, end - address, ProtectTrap | reason, on ? 1u : 0u});
+    ForwardProtect(ProtectArgs{address, end - address, ProtectTrap | reason, on ? 1u : 0u, seq});
 }
 
 // Frontend receipt is authoritative. Do not reassert with MemoryTrap: that
@@ -1157,7 +1175,7 @@ static bool SyncReadArm(const RuntimeReadArmReceipt&r){
  }return true;
 }
 bool ArmRead(const RuntimeReadArmArgs&args,RuntimeReadArmReceipt&out){
- out={};if(collected_protects||!g.protect||!TrapTable())return false;
+ out={};if(fault_reply||!g.protect||!TrapTable())return false;
  g.protect->Call(MsgArmRead,&args,sizeof(args),&out,sizeof(out));
  if(!out.ok)return false;
  if(out.address!=args.address||out.size!=args.size||!SyncReadArm(out)){
@@ -1166,7 +1184,7 @@ bool ArmRead(const RuntimeReadArmArgs&args,RuntimeReadArmReceipt&out){
  }return true;
 }
 bool FinishReadArm(uint64_t token,bool commit,RuntimeReadArmReceipt&out){
- out={};if(collected_protects||!g.protect||!token)return false;const ValueArgs args{token};
+ out={};if(fault_reply||!g.protect||!token)return false;const ValueArgs args{token};
  g.protect->Call(commit?MsgCommitReadArm:MsgCancelReadArm,&args,sizeof(args),&out,sizeof(out));
  return out.token==token&&SyncReadArm(out);
 }
