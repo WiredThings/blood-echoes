@@ -551,6 +551,13 @@ bool RasterizerCore::IsComputeImageClear(const PipelineBase* pipeline) {
         return false;
     }
 
+    // bbport 4f6835a6 (godlyfast/bloodborne_pc 006fa719): a same-width alias
+    // may encode the clear color differently. Let the original shader write it.
+    const auto requested = LiverpoolToVK::TrySurfaceFormat(buf1.GetDataFmt(), buf1.GetNumberFmt());
+    if (requested == vk::Format::eUndefined || requested != image1.info.pixel_format) {
+        return false;
+    }
+
     // Perform image clear
     const float* values = reinterpret_cast<float*>(buf0.base_address);
     const vk::ClearValue clear = {
