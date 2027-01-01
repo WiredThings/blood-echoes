@@ -1717,6 +1717,23 @@ class _RecoveryPaths(set):
         self.pins={}
 
 
+def _same_recovery_roots(previous,current):
+    """Only full inventory recovery can cross a change of FSEvents UUID.
+
+    Keep the device, inode, permissions, owners and mount pinned. The old
+    journal and its pages cannot prove continuity across the new interval.
+    """
+    if not isinstance(previous,dict) or not previous or not isinstance(current,dict) or previous.keys()!=current.keys():
+        return False
+    for name,old in previous.items():
+        new=current[name]
+        if (not isinstance(old,list) or not isinstance(new,list) or len(old)!=7 or len(new)!=7
+                or old[:5]!=new[:5] or old[6]!=new[6]
+                or not all(isinstance(u,str) and u for u in (old[5],new[5]))):
+            return False
+    return True
+
+
 class _RecoveryPass:
     def __init__(self,gpu,saved,payload,seconds):
         self.path=_history_path(gpu,saved).with_name('recovery-'+payload+'.json')
@@ -1979,7 +1996,7 @@ def _products_current_rows(products,context,check,diagnostic=None,snapshot_histo
             paths.add(Path(mounts[event[0]])/relative)
     else:
         at('history-recovery-inventory')
-        if recovery_pass is None or not snapshot_proved or current.get('complete')is not True or current.get('pins')!=old.get('pins'):
+        if recovery_pass is None or not snapshot_proved or current.get('complete')is not True or not _same_recovery_roots(old.get('pins'),current.get('pins',{})):
             return False
         from itertools import chain
         recovery_work={}if diagnostic is None else diagnostic
@@ -2315,7 +2332,8 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
                 # only completed incremental preparation may publish additions.
                 fresh=query(products['roots'])
                 if fresh is None:return recovery_miss('fresh-journal-unavailable')
-                if fresh.get('pins')!=saved['products']['journal'].get('pins'):return recovery_miss('product-roots-changed')
+                if not _same_recovery_roots(saved['products']['journal'].get('pins'),fresh.get('pins',{})):
+                    return recovery_miss('product-roots-changed')
                 context=saved['context'];generation=Path(context['generation'])
                 if read_ready(generation,context['identity']) is None or file_sha(generation/'READY.json',check)[0]!=context['ready_sha256']:
                     return recovery_miss('static-generation-changed')

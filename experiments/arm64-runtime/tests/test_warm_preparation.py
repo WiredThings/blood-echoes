@@ -901,7 +901,7 @@ class Warm(unittest.TestCase):
  def test_source_change_after_recovery_or_before_capture_prevents_checkpoint(self):
   p=self.expired_source();before=p.read_bytes();saved=self.load(source_revalidate=self.recovered_source);self.assertIsNotNone(saved)
   (self.f.game/'new.bin').write_bytes(b'new required source');self.assertIsNone(self.resume(saved));self.assertEqual(p.read_bytes(),before)
- def expired_products(self):
+ def expired_products(self,change=None):
   self.f.context['required_manifest']={}
   self.assertTrue(self.publish())
   path=quick._warm_path(self.f.gpu,quick.warm_binding(self.bound))
@@ -912,6 +912,7 @@ class Warm(unittest.TestCase):
   body['products']['journal']=dict(schema=1,complete=True,pins=pins,cursor=1,events=[])
   document['sha256']=quick.digest(body)
   quick.write_json(path,document)
+  if change:change(pins)
   baseline=None
   def query(names,previous=None,**kw):
    nonlocal baseline
@@ -928,6 +929,33 @@ class Warm(unittest.TestCase):
   for name,fn in [('query',query),('unchanged',unchanged)]:
    patcher=patch.object(journal,name,side_effect=fn);patcher.start();self.addCleanup(patcher.stop)
   return path,body
+ def reset_uuid(self,pins):
+  for pin in pins.values():pin[5]='fresh-events'
+ def test_uuid_reset_rechecks_bytes_then_uses_new_history(self):
+  path,body=self.expired_products(self.reset_uuid)
+  before=path.read_bytes();d={}
+  schedule=self.load(source_revalidate=self.recovered_source,diagnostic=d)
+  self.assertIsNotNone(schedule,d)
+  self.assertGreater(d['history_recovery_file_hashes'],0)
+  self.assertEqual(before,path.read_bytes())
+  self.assertIsNotNone(self.resume(schedule))
+  pins=json.loads(path.read_text())['body']['products']['journal']['pins']
+  self.assertEqual({v[5] for v in pins.values()},{'fresh-events'})
+  with patch.object(quick,'_recovery_paths',side_effect=AssertionError('unnecessary scan')):
+   self.assertIsNotNone(self.load())
+ def test_uuid_reset_refuses_replaced_root(self):
+  def move(pins):
+   self.reset_uuid(pins)
+   next(iter(pins.values()))[1]+=1
+  path,_=self.expired_products(move);before=path.read_bytes();d={}
+  self.assertIsNone(self.load(source_revalidate=self.recovered_source,diagnostic=d))
+  self.assertEqual(d['recovery_reason'],'product-roots-changed')
+  self.assertEqual(before,path.read_bytes())
+ def test_uuid_reset_refuses_same_size_damage(self):
+  path,_=self.expired_products(self.reset_uuid);before=path.read_bytes()
+  p=self.cache/'pso.bin';st=p.stat();p.write_bytes(b'x'*st.st_size);os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
+  self.assertIsNone(self.load(source_revalidate=self.recovered_source))
+  self.assertEqual(before,path.read_bytes())
  def test_expired_history_reports_failed_fence_without_sensitive_exception_text(self):
   path,_=self.expired_products()
   before=path.read_bytes()
