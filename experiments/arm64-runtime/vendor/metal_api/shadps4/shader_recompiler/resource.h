@@ -7,6 +7,8 @@
 #include "shader_recompiler/ir/type.h"
 #include "video_core/amdgpu/resource.h"
 
+#include <cstring>
+#include <span>
 #include <boost/container/static_vector.hpp>
 
 namespace Shader {
@@ -34,10 +36,11 @@ struct SharpFetch {
 
     template <u32 num_dwords = N>
         requires(num_dwords <= N)
-    constexpr bool Fetch(const u32* flatbuf, T* out) const {
+    constexpr bool Fetch(std::span<const u32> flatbuf, T* out) const {
         u8 mask = load_mask;
         for (u32 i = 0; i < num_dwords; i++) {
-            if (offsets[i] == UNKNOWN_LOCATION) {
+            if ((load_mask & (1u << i)) &&
+                (offsets[i] == UNKNOWN_LOCATION || offsets[i] >= flatbuf.size())) {
                 return false;
             }
         }
@@ -90,7 +93,7 @@ struct BufferResource {
 
     constexpr AmdGpu::Buffer GetSharp(const auto& info) const noexcept {
         AmdGpu::Buffer buffer;
-        if (!sharp_fetch.Fetch(info.FlatUserData().data(), &buffer)) {
+        if (!sharp_fetch.Fetch(info.FlatUserData(), &buffer)) {
             return AmdGpu::Buffer::Null();
         }
         if (post_op == SharpFetchPostOp::BitwiseOrDw1WithImm) {
@@ -136,7 +139,7 @@ struct ImageResource {
 
     constexpr AmdGpu::Image GetSharp(const auto& info) const noexcept {
         AmdGpu::Image image{};
-        if (!Fetch(info.FlatUserData().data(), &image)) {
+        if (!Fetch(info.FlatUserData(), &image)) {
             return AmdGpu::Image::Null(is_depth);
         }
         if (post_op == SharpFetchPostOp::ConvertCubeTo2DArray) {
@@ -155,9 +158,9 @@ struct ImageResource {
         return image;
     }
 
-    constexpr bool Fetch(const u32* flatbuf, AmdGpu::Image* out) const {
+    constexpr bool Fetch(std::span<const u32> flatbuf, AmdGpu::Image* out) const {
         if (!is_r128) {
-            // Fetch full 8 byte T#
+            // Fetch full 8 DWORD T#
             return sharp_fetch.Fetch(flatbuf, out);
         }
         // Fetch r128 T# and fix pitch
@@ -185,9 +188,15 @@ struct SamplerResource {
 
     constexpr AmdGpu::Sampler GetSharp(const auto& info) const noexcept {
         AmdGpu::Sampler sampler{};
-        sharp_fetch.Fetch(info.FlatUserData().data(), &sampler);
+        const auto flat = info.FlatUserData();
+        if (!sharp_fetch.Fetch(flat, &sampler)) {
+            return sampler;
+        }
         if (post_op == SharpFetchPostOp::DisableAnisoIfSingleLod) {
-            const u32 tsharp_dw3 = info.FlatUserData()[post_op_tsharp_dw3_off];
+            if (post_op_tsharp_dw3_off == UNKNOWN_LOCATION || post_op_tsharp_dw3_off >= flat.size()) {
+                return sampler;
+            }
+            const u32 tsharp_dw3 = flat[post_op_tsharp_dw3_off];
             if (((tsharp_dw3 >> 12) & 0xff) == 0) {
                 sampler.max_aniso.Assign(AmdGpu::AnisoRatio::One);
             }
