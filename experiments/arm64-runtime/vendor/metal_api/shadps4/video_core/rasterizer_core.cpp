@@ -1635,8 +1635,8 @@ void RasterizerCore::ResetBindings(bool is_compute) {
     if (!is_compute && queue.HoldingPass()) {
         if (pass_serial != queue.HeldPassSerial()) {
             pass_serial = queue.HeldPassSerial();
-            pass_reads.clear();
-            pass_writes.clear();
+            pass_reads.Clear();
+            pass_writes.Clear();
             pass_images.clear();
             pass_read_images.clear();
             ++pass_generation;
@@ -1661,9 +1661,7 @@ void RasterizerCore::ResetBindings(bool is_compute) {
             }
         }
         for (const auto& access : pending_accesses) {
-            (access.write ? pass_writes : pass_reads)
-                .add(boost::icl::interval<VAddr>::right_open(access.address,
-                                                             access.address + access.size));
+            (access.write ? pass_writes : pass_reads).Add(access.address, access.size);
         }
     }
     pending_accesses.clear();

@@ -1463,12 +1463,10 @@ bool RasterizerCore::HoistDispatch(const PipelineBase* pipeline, const Shader::I
         }
     }
     for (const auto& access : pending_accesses) {
-        const auto range =
-            boost::icl::interval<VAddr>::right_open(access.address, access.address + access.size);
-        if (boost::icl::intersects(pass_writes, range)) {
+        if (pass_writes.Intersects(access.address, access.size)) {
             return fail(6);
         }
-        if (access.write && boost::icl::intersects(pass_reads, range)) {
+        if (access.write && pass_reads.Intersects(access.address, access.size)) {
             return fail(7);
         }
     }
@@ -1565,12 +1563,10 @@ bool RasterizerCore::CanHoistDrawWork() {
         }
     }
     for (const auto& access : pending_accesses) {
-        const auto range =
-            boost::icl::interval<VAddr>::right_open(access.address, access.address + access.size);
-        if (boost::icl::intersects(pass_writes, range)) {
+        if (pass_writes.Intersects(access.address, access.size)) {
             return result(5);
         }
-        if (access.write && boost::icl::intersects(pass_reads, range)) {
+        if (access.write && pass_reads.Intersects(access.address, access.size)) {
             return result(6);
         }
     }

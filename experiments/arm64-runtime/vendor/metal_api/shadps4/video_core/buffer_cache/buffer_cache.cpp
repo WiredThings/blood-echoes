@@ -3658,13 +3658,13 @@ BufferCache::RawPrewriteResult BufferCache::PrepareImageAliasesForRawWriteWithLe
         // Past this point no legacy fallback is legal. Container nodes and tick
         // leaves are ready; the fixed overlap list needs no new enumeration.
         try {
-            gpu_modified_ranges.m_ranges_set.swap(committed_ranges.m_ranges_set);
+            gpu_modified_ranges.Swap(committed_ranges);
             NoteWriteTick(begin,size);DropShadows(begin,size);
             for(size_t i=0;i<count;++i){auto& image=texture_cache.slot_images[overlaps[i].id];
                 image.flags|=ImageFlagBits::GpuDirty;
                 backend.InvalidatePreparedImageExport(image.image_uid);
             }
-            layer_read_trapped.m_ranges_set.swap(new_traps.m_ranges_set);
+            layer_read_trapped.Swap(new_traps);
             preserved_writebacks.CommitRecorded(*ticket);
         }catch(...){std::terminate();}
         return true;
@@ -3676,7 +3676,7 @@ BufferCache::RawPrewriteResult BufferCache::PrepareImageAliasesForRawWriteWithLe
         if(!held.owns_lock()||texture_cache.RegistryGeneration()!=registry||
            read_source_epoch.load(std::memory_order_acquire)!=epoch||backend.CurrentTick()!=tick)return false;
         std::unique_lock trap_held{layer_read_trap_mutex,std::try_to_lock};
-        if(!trap_held.owns_lock()||layer_read_trapped.m_ranges_set!=old_traps.m_ranges_set)return false;
+        if (!trap_held.owns_lock() || layer_read_trapped != old_traps) return false;
         auto* image=texture_cache.TryGetImage(source_id,uid);
         if(!image||image->flags!=flags||image->backing!=backing||!image->backing||image->backing->retired||
            image->backing->image.native!=native||image->original_payload_native!=native||

@@ -13,6 +13,7 @@
 #include "common/recursive_lock.h"
 #include "common/shared_first_mutex.h"
 #include "video_core/buffer_cache/buffer_cache.h"
+#include "video_core/buffer_cache/range_set.h"
 #include "video_core/page_manager.h"
 #include "video_core/pipeline_cache_core_types.h"
 #include "video_core/scene_passes.h"
@@ -254,11 +255,8 @@ public:
 
     template <typename Func>
     void ForEachMappedRangeInRange(VAddr addr, u64 size, Func&& func) {
-        const auto range = decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);
         Common::RecursiveSharedLock lock{mapped_ranges_mutex};
-        for (const auto& mapped_range : (mapped_ranges & range)) {
-            func(mapped_range);
-        }
+        mapped_ranges.ForEachInRange(addr, size, func);
     }
 
     std::thread::id GetGpuCommandProcessorThread();
@@ -666,7 +664,7 @@ protected:
     VideoCore::TextureCache texture_cache;
     AmdGpu::Liverpool* liverpool;
     Core::MemoryManager* memory;
-    boost::icl::interval_set<VAddr> mapped_ranges;
+    RangeSet mapped_ranges;
     Common::SharedFirstMutex mapped_ranges_mutex;
     std::unique_ptr<Vulkan::DrawPreparation> draw_prep;
     /// The scene services (bbport: motion vectors and FSR, docs/upscaler.md): owned by the backend's
@@ -715,7 +713,7 @@ protected:
     };
     std::vector<GuestAccess> pending_accesses;
     bool pending_untracked = false; ///< a binding whose range is not known (paged, GDS)
-    boost::icl::interval_set<VAddr> pass_reads, pass_writes;
+    RangeSet pass_reads, pass_writes;
     /// Images the held pass's draws bound (attachments too): a hoisted dispatch may not touch them.
     boost::container::small_vector<u32, 32> pass_images;
     /// Of those, the ones only sampled (read-only layouts) so far.
