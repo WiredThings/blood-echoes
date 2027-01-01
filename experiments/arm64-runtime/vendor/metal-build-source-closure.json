@@ -351,8 +351,8 @@
       "source_sha256": "9918b5a46f7ffaee5c198574ff35aa9a71a24794444266a3e56085f43ae8e1a5"
     },
     "vendor/tests/test_texture_cache_views.mm": {
-      "bytes": 20847,
-      "sha256": "e0b57406086ab3ee8c942dbb06ab70abefdad49010c1c196f4758ece9a9360ba",
+      "bytes": 23570,
+      "sha256": "c2eb97f0dd51fa990efd5d08b180c61230132bc98210eb5a5bdac4ad891b86bf",
       "source": "tests/test_texture_cache_views.mm",
       "source_sha256": "e0b57406086ab3ee8c942dbb06ab70abefdad49010c1c196f4758ece9a9360ba"
     },

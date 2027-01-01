@@ -9,7 +9,9 @@ These sources come from the initialized `engines/metal` checkout at
 applied Metal patches. The original GPL license is retained as
 `LICENSE.bloodborne-metal`; individual SPDX declarations are unchanged.
 Seven quoted include paths in six test files change `gpu/` to `metal_api/`
-to match this source layout. Test behavior and CMake test targets are unchanged.
+to match this source layout. The original hashes remain under
+`source_sha256`. Local test updates include coverage for overwritten render
+targets in `test_texture_cache_views.mm` (06304cef).
 
 The 65 test/fixture source files cover the 61 explicit CMake sources and their
 local dependencies. The tessellation fixture is synthetic GLSL-generated C++
