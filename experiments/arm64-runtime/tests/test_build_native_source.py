@@ -73,7 +73,9 @@ class Fixture(unittest.TestCase):
         for key in ('BB_APP', 'BB_LAUNCHER_WORK', 'BB_SWIFT_SCRATCH_PATH'):
             self.assertTrue(Path(value['environment'][key]).is_relative_to(self.args['build_root']))
         self.assertNotIn('launcher-component-stage', json.dumps(value))
-        self.assertNotIn('/Users/Shared', json.dumps(value))
+        # TMPDIR itself can be under /Users/Shared. Only exempt this fixture.
+        plan = json.dumps(value).replace(json.dumps(str(self.base))[1:-1] + '/', '<fixture>/')
+        self.assertNotIn('/Users/Shared', plan)
         self.assertNotIn('BB_SWIFT_BUILD_SYSTEM', value['environment'])
 
     def test_explicit_sdk_and_openssl(self):
