@@ -114,8 +114,8 @@ def checkpoint(token):
     try:event_rows(token)
     except(OSError,ValueError,TypeError,zlib.error):return None
     return dict(schema=token['schema'],complete=True,pins=token['pins'],cursor=next_cursor,
-        events=token['events'],
-        code_roots=token.get('code_roots',False))
+        events=token['events'],code_roots=token.get('code_roots',False),
+        **({'root_mtimes':token['root_mtimes']} if 'root_mtimes'in token else {}))
 
 
 def _native(roots,previous,*,code_roots=False):
@@ -141,11 +141,12 @@ def _native(roots,previous,*,code_roots=False):
       (fs,'FSEventStreamRelease',[C.c_void_p],None)]
     for lib,name,args,result in definitions:
         func=getattr(lib,name);func.argtypes=args;func.restype=result
-    groups={};pins={}
+    groups={};pins={};root_mtimes={}
     for name in sorted(set(roots)):
         p=Path(name).absolute();s=p.lstat()
         owners=(0,os.getuid())if code_roots else(os.getuid(),)
         if p!=p.resolve(strict=True)or not stat.S_ISDIR(s.st_mode)or s.st_uid not in owners or(code_roots and s.st_mode&0o022):raise ValueError('journal canonical owned root')
+        root_mtimes[name]=s.st_mtime_ns
         mount=p
         while not os.path.ismount(mount):mount=mount.parent
         uuid=fs.FSEventsCopyUUIDForDevice(s.st_dev)
@@ -238,8 +239,13 @@ def _native(roots,previous,*,code_roots=False):
     # Exact overlap events only. New/changed events at older IDs are NOT ignored.
     old={json.dumps(row,separators=(',',':'))for row in known}
     clean=previous is not None and all(json.dumps(row,separators=(',',':'))in old for row in events)
+    # A burst of writes can delay a directory event past FlushSync. Veto
+    # a clean result contradicted by a root change. Equal mtimes prove nothing.
+    if clean and any(previous.get('root_mtimes',root_mtimes).get(root)!=stamp
+                     for root,stamp in root_mtimes.items()):
+        raise ValueError('directory changed without a matching journal event')
     schema,events=stored_events(events)
-    return dict(schema=schema,complete=True,pins=pins,cursor=cursor,events=events,
+    return dict(schema=schema,complete=True,pins=pins,cursor=cursor,events=events,root_mtimes=root_mtimes,
         unchanged=clean,code_roots=code_roots,next_cursor=watermark)
 
 

@@ -76,8 +76,8 @@ REVIEWED_ENTRY_SCHEDULE_ALIASES={
 # histories remain required, including distinct overlapping old event IDs.
 # The lossless envelope expands decoded capacity, not the wire/hint budget.
 REVIEWED_JOURNAL_SCHEDULE_ALIASES={
-    # Longer timeout for FullHistory only. Same stream flags, flush and events.
-    'c7eb7b15a715cfc9c628210666e0983b02bb5f2e499e5adf71c106951b4c1f09':
+    # Longer FullHistory replay and late-event rejection, same compiler inputs.
+    'e591ff33b4b3e1927f9a690af46934af9b58a87b62768f98b1b337204dabbc12':
     'fcef1d291f22e76039a3811cccfbc51584f12eee48151451ae8d59f2168071ea',
     # Optional closing cursor for code receipts only. Same native query and overlap.
     'f9ea758d7bb39084a128578d603304bf5527c0f4856891039baa1763f6676fd2':

@@ -69,6 +69,17 @@ class StreamLifecycle(unittest.TestCase):
      with self.assertRaisesRegex(ValueError,'history incomplete'):journal._native(self.roots,previous)
     else:self.assertTrue(journal._native(self.roots,previous)['complete'])
    self.assert_released(n)
+ def test_delayed_event_cannot_report_unchanged_root_after_entry_creation(self):
+  previous=journal.checkpoint(self.run_native(Native()))
+  def replay():
+   n=Native()
+   with patch('ctypes.CDLL',side_effect=n.library),patch.object(journal.sys,'platform','darwin'):
+    return journal._native(self.roots,previous)
+  self.assertTrue(replay()['unchanged'])
+  (Path(self.roots[0])/'new').write_bytes(b'new')
+  with self.assertRaisesRegex(ValueError,'directory changed'):replay()
+  previous.pop('root_mtimes')
+  self.assertTrue(replay()['complete'])  # pre-upgrade token remains readable
  def assert_released(self,native):
   for stream,row in native.streams.items():
    self.assertEqual(native.log.count(('Stop',stream)),int(row['started']))
