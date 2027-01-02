@@ -1,10 +1,10 @@
-# The Hunter’s Dream on Apple Silicon — 0.2.64
+# The Hunter’s Dream on Apple Silicon — 0.2.65
 
-Online play is optional and off by default. See the [user guide](USER_GUIDE.md) and [release notes](release/0.2.64.md). The gameplay observations below are historical. Live online-to-offline F3 recovery and multiplayer were not retested for this package.
+Online play is optional and off by default. See the [user guide](USER_GUIDE.md) and [release notes](release/0.2.65.md). The gameplay observations below are historical. Isolated testing of the pre-release runtime exercised first online-to-offline recovery with packed shards, loose shards and no matching offline cache, plus a second offline restore. These checks used test controls. Multiplayer remains unverified.
 
 ## 使用方法
 
-1. 使用 0.2.64 的内置 Metal 后端，在“联网”区开启实验性联网。
+1. 使用 0.2.65 的内置 Metal 后端，在「设置 → 联网」开启实验性联网。
 2. 点击网站登录，在 The Hunter’s Dream 的设备授权页登录 Discord 并批准设备码。
    授权码会过期；过期后重新生成。启动器账号状态只代表设备授权完成。
 3. 启动游戏，选择在线模式。游戏内公告和实际搜索结果用于确认游戏服务连接。
@@ -29,7 +29,7 @@ The Hunter’s Dream is the only service exposed by the launcher. There is no cu
 
 ## 验证状态
 
-本次发布验证了联网模块的源码构建与打包，未重新实测真实在线转离线 F3 或多人联机。下列游戏内联网结果沿用 0.2.37 隔离测试；存档切换／恢复沿用 0.2.39 自动测试。0.2.40 只新增版本身份和打包验证，合作或入侵仍未验证。
+发布前的隔离测试用测试接口验证了三种首次联网转离线恢复场景（完整容器、有效散分片、无匹配离线库），以及同一会话再次离线恢复。未验证实体快捷键或多人联机。下列游戏内联网结果沿用 0.2.37 隔离测试；存档切换／恢复沿用 0.2.39 自动测试。0.2.40 只新增版本身份和打包验证，合作或入侵仍未验证。
 
 基础 M4 Mac mini 16 GB，CUSA03173 1.09，社区简体中文，隔离 QA 存档：
 

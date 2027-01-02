@@ -1,6 +1,6 @@
 # Blood Echoes source
 
-For 0.2.64 see [Build ARM64](BUILD-ARM64.md) and [the release tag](https://github.com/WiredThings/blood-echoes/tree/v0.2.64). The app records its Git revision. The corresponding release archive includes the project-owned runtime sources, vendored engine sources and build scripts. Apple tools and Homebrew dependencies are external. No proprietary game data is required for compilation.
+For 0.2.65 see [Build ARM64](BUILD-ARM64.md) and [the source branch](https://github.com/WiredThings/blood-echoes/tree/optimized). The app records its Git revision. The corresponding release archive includes the project-owned runtime sources, vendored engine sources and build scripts. Apple tools and Homebrew dependencies are external. No proprietary game data is required for compilation.
 
 ## Original standalone release (historical)
 

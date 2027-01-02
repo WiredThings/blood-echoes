@@ -1,6 +1,6 @@
-Blood Echoes 0.2.64 for Apple Silicon · macOS 27+
+Blood Echoes 0.2.65 for Apple Silicon · macOS 27+
 
-Download the macOS ZIP from https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.64
+Download the macOS ZIP from https://github.com/WiredThings/blood-echoes/releases/latest
 Keep a copy of your old app and saves. Supply your own decrypted game with
 the 1.09 update merged. See docs/USER_GUIDE.md for setup and controls.
 See docs/release/BUILD-ARM64.md for the ARM64 build and dependencies.

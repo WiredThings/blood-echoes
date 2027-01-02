@@ -1,12 +1,12 @@
 # Blood Echoes for macOS
 
-[简体中文](README.zh-CN.md) · [Download 0.2.64](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.64) · [User guide](docs/USER_GUIDE.md) · [Build from source](docs/release/BUILD-ARM64.md)
+[简体中文](README.zh-CN.md) · [Latest download](https://github.com/WiredThings/blood-echoes/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Build from source](docs/release/BUILD-ARM64.md)
 
 Blood Echoes runs your own copy of Bloodborne on Apple Silicon. This community fork combines the [optimized launcher](https://github.com/DiAvisoo/bbport-mac-optimized), bbport, shadPS4 and a native Metal renderer. It is unaffiliated with the game publisher.
 
 ## Install and play
 
-**0.2.64 requires Apple Silicon and macOS 27 or later.** The default FEX runtime translates game code on your Mac. The launcher, CPU host and separate Metal renderer run as ARM64 processes without Rosetta. For macOS 26, keep [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) and its Rosetta setup.
+**0.2.65 requires Apple Silicon and macOS 27 or later.** The default FEX runtime translates game code on your Mac. The launcher, CPU host and separate Metal renderer run as ARM64 processes without Rosetta. For macOS 26, keep [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) and its Rosetta setup.
 
 Provide your own decrypted game folder with update **1.09** merged. The ZIP includes Python and the runtime libraries. Install the Metal Toolchain in Xcode for local Metal compilation. The optional bbcpu backend in the ZIP expects a full Xcode installation at `/Applications/Xcode.app`. Start with FEX.
 
@@ -15,7 +15,7 @@ Provide your own decrypted game folder with update **1.09** merged. The ZIP incl
 3. Select the merged game folder containing `eboot.bin`, `sce_sys` and `dvdroot_ps4`.
    Select the full installation, rather than the separate `CUSA…-patch` update folder.
 4. Choose launcher/game language, output resolution and fullscreen mode, then press **Play** (⌘R).
-   Open **Advanced** for MetalFX, effects, frame rate and optimization controls.
+   Open **Settings → Graphics** for MetalFX and effects. Frame rate is on **Common**. Optimization controls are under **Settings → Metal**.
 
 The app is ad-hoc signed, not Apple-notarized. If macOS blocks it, use the app-specific
 **Open Anyway** option in System Settings → Privacy & Security. See the
@@ -83,7 +83,7 @@ for game-file checks and [Chinese support](#chinese-game-text-and-community-patc
 
 ## What happens on launch
 
-First launch prepares local FEX code and Metal libraries. Leave the launcher open between games for history recovery, FEX maintenance and incremental pipeline work. Play has priority. Changed or missing entries may be rebuilt and new scenes can still stutter. Neither game code nor caches are shipped. See the [release notes](docs/release/0.2.64.md).
+First launch prepares local FEX code and Metal libraries. Leave the launcher open between games for history recovery, FEX maintenance and incremental pipeline work. Play has priority. Changed or missing entries may be rebuilt and new scenes can still stutter. Neither game code nor caches are shipped. See the [release notes](docs/release/0.2.65.md).
 
 ## Chinese game text and community patches
 
@@ -115,7 +115,7 @@ and [patch credits](docs/THIRD_PARTY_CHANGES.md#game-language-and-community-patc
 
 ## Settings and performance
 
-- **Resolution** is the output size. **Advanced → Upscaler → Preset** controls MetalFX input size;
+- **Resolution** is the output size. **Settings → Graphics → Upscaler → Preset** controls MetalFX input size;
   the launcher displays the actual scene-render resolution. MetalFX is temporal, and Native AA is 1:1.
 - Supported native-host packages have 36 Metal controls: **22 ON / 14 optional experiments OFF** (35 / 21 ON without the native host). Saved explicit
   choices are retained. Object-motion vectors and experimental occlusion culling have separate controls.
@@ -138,7 +138,7 @@ compilation.
 
 ## Experimental online play
 
-Version 0.2.64 includes an opt-in **Online** section for The Hunter’s Dream, using
+Version 0.2.65 includes an opt-in **Online** section for The Hunter’s Dream, using
 an optional bbnet module on the Metal backend. Website/device sign-in, the in-game server
 announcement and chalice **search → join** were exercised with an isolated client. Message
 write/list/delete was exercised in game; a second client has not verified delivery. Direct
@@ -164,7 +164,7 @@ Use the [ARM64 build guide](docs/release/BUILD-ARM64.md). The release source arc
 
 - [Source retrieval, pinned dependencies and building](docs/release/SOURCE.md)
 - [Full branch changes and third-party attribution](docs/THIRD_PARTY_CHANGES.md)
-- [0.2.64 release notes](docs/release/0.2.64.md) · [Report a problem](https://github.com/WiredThings/blood-echoes/issues)
+- [0.2.65 release notes](docs/release/0.2.65.md) · [Report a problem](https://github.com/WiredThings/blood-echoes/issues)
 
 Built on **DiAvisoo's optimized launcher, bmy/bbport-mac, deadinside28's bbport, shadPS4,
 Huax-1839, IFreemz, Awakenchan, Wooloomooloo2/Mark Hall**, and the component contributors.

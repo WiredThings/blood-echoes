@@ -1,4 +1,4 @@
-> Historical Rosetta notes. For Blood Echoes 0.2.64 use the [ARM64 build guide](../../docs/release/BUILD-ARM64.md). 以下为历史记录，当前版本请使用 ARM64 构建指南。
+> Historical Rosetta notes. For Blood Echoes 0.2.65 use the [ARM64 build guide](../../docs/release/BUILD-ARM64.md). 以下为历史记录，当前版本请使用 ARM64 构建指南。
 
 # bbport on macOS (Apple Silicon): building from source
 

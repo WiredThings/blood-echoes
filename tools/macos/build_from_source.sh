@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Legacy 0.2.51 Intel/Rosetta packaging. For the current ARM64 build, use
 # tools/macos/build_arm64.sh with the steps in docs/release/BUILD-ARM64.md.
-echo 'Legacy Rosetta build only. For Blood Echoes 0.2.64 see docs/release/BUILD-ARM64.md.' >&2
+echo 'Legacy Rosetta build only. For Blood Echoes 0.2.65 see docs/release/BUILD-ARM64.md.' >&2
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 repo=$PWD

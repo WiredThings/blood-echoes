@@ -1,4 +1,4 @@
-# Build Blood Echoes 0.2.64 on Apple Silicon / 在 Apple Silicon 上构建
+# Build Blood Echoes 0.2.65 on Apple Silicon / 在 Apple Silicon 上构建
 
 Use macOS 27+, a selected full Xcode 27 with macOS 27 SDK and Metal Toolchain, Git, native Homebrew and an internet connection. Allow several GiB of free space. Quit the game and keep the Mac unlocked while building. The guard can stop compilation on memory pressure, rapid swap growth or screen lock.
 
@@ -7,11 +7,15 @@ Use macOS 27+, a selected full Xcode 27 with macOS 27 SDK and Metal Toolchain, G
 ## Get the source / 获取源码
 
 ```sh
-git clone --depth 1 --branch v0.2.64 https://github.com/WiredThings/blood-echoes.git
+git clone --depth 1 --branch optimized https://github.com/WiredThings/blood-echoes.git
 cd blood-echoes
 ```
 
-Alternatively, extract the verified **Blood-Echoes-0.2.64-source.tar.gz** release asset and enter its directory. Keep `SOURCE-MANIFEST.json` with the sources. A Git build requires a clean working tree. Use a short local path without spaces. Legacy submodules are unused by this build. No existing application, QA directory, game, login, shader library or save data is needed.
+The default branch above tracks current source. For a published version replace `optimized` with its Git tag, for example `v0.2.64`. Use the build guide from that revision.
+
+以上命令获取默认分支。要复现已发布的版本，请将 `optimized` 换成发布标签（如 `v0.2.64`），再按该版本自带的构建指南操作。
+
+Alternatively, extract the verified **Blood-Echoes-0.2.65-source.tar.gz** release asset and enter its directory. Keep `SOURCE-MANIFEST.json` with the sources. A Git build requires a clean working tree. Use a short local path without spaces. Legacy submodules are unused by this build. No existing application, QA directory, game, login, shader library or save data is needed.
 
 也可解压校验过的 Release 源码包并进入源码目录。保留根目录下的版本清单。Git 检出须保持干净。建议选择不含空格的本地短路径。ARM64 入口无需初始化旧版子模块，也不读取已安装应用、私有测试目录、游戏、账号、着色器缓存或存档。
 

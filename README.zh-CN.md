@@ -1,12 +1,12 @@
 # Blood Echoes · macOS 血源运行器
 
-[English](README.md) · [下载 0.2.64](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.64) · [使用指南](docs/USER_GUIDE.zh-CN.md) · [源码构建](docs/release/BUILD-ARM64.md)
+[English](README.md) · [下载正式版](https://github.com/WiredThings/blood-echoes/releases/latest) · [使用指南](docs/USER_GUIDE.zh-CN.md) · [源码构建](docs/release/BUILD-ARM64.md)
 
 本项目基于 [DiAvisoo 的优化启动器](https://github.com/DiAvisoo/bbport-mac-optimized)、bbport、shadPS4 和社区 Metal 渲染器，供玩家在 Apple Silicon 上运行自己持有的游戏副本。项目与发行商无隶属关系。
 
 ## 安装与启动
 
-**0.2.64 要求 Apple Silicon 和 macOS 27 或更新版本。** FEX 默认在本机翻译游戏代码，启动器、CPU 宿主和独立 Metal 渲染器均以 ARM64 运行，无需 Rosetta。macOS 26 用户请保留 [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) 和原来的 Rosetta 环境。
+**0.2.65 要求 Apple Silicon 和 macOS 27 或更新版本。** FEX 默认在本机翻译游戏代码，启动器、CPU 宿主和独立 Metal 渲染器均以 ARM64 运行，无需 Rosetta。macOS 26 用户请保留 [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) 和原来的 Rosetta 环境。
 
 请自行准备已解密并合并 **1.09** 更新的游戏目录。安装包内含 Python 和运行库。请在 Xcode 中安装 Metal Toolchain，供本机编译 Metal 库。安装包中的可选 bbcpu 后端要求完整 Xcode 位于 `/Applications/Xcode.app`。建议先使用 FEX。
 
@@ -16,7 +16,7 @@
 3. 选择同时包含 `eboot.bin`、`sce_sys`、`dvdroot_ps4` 的完整合并目录，
    不要只选择单独的 `CUSA…-patch` 更新目录。
 4. 选择界面／游戏语言、输出分辨率和全屏状态，点击“启动游戏”（⌘R）。
-   MetalFX、游戏特效、帧率和优化开关位于“高级设置”。
+   在「常用」调整帧率，在「设置 → 画质与性能」调整 MetalFX 和特效，在「设置 → Metal」查看优化开关。
 
 应用使用临时签名，未经过 Apple 公证。若被 macOS 拦截，可在“系统设置 → 隐私与安全性”中
 对这个应用选择“仍要打开”。更新合并、按键、存档位置和故障排查详见[使用指南](docs/USER_GUIDE.zh-CN.md)。
@@ -77,7 +77,7 @@ mkdir "$GAME_MERGED" && \
 
 ## 启动时会发生什么
 
-首次启动会在本机准备 FEX 代码和 Metal 库。游戏退出后保留启动器窗口，空闲时可继续恢复历史记录、维护 FEX 分片并增量处理管线。点击启动游戏可优先进入游戏。变化或缺失的缓存可能重建，新场景仍可能短暂卡顿。安装包不含游戏代码或缓存。详见[本版变更](docs/release/0.2.64.md)。
+首次启动会在本机准备 FEX 代码和 Metal 库。游戏退出后保留启动器窗口，空闲时可继续恢复历史记录、维护 FEX 分片并增量处理管线。点击启动游戏可优先进入游戏。变化或缺失的缓存可能重建，新场景仍可能短暂卡顿。安装包不含游戏代码或缓存。详见[本版变更](docs/release/0.2.65.md)。
 
 ## 中文支持与第三方补丁
 
@@ -107,7 +107,7 @@ mkdir "$GAME_MERGED" && \
 
 ## 画质、性能与优化开关
 
-- “分辨率”是输出尺寸；“高级设置 → 超分辨率 → 预设”决定 MetalFX 输入尺寸，
+- “分辨率”是输出尺寸；“设置 → 画质与性能 → 超分辨率 → 预设”决定 MetalFX 输入尺寸，
   启动器会显示实际场景渲染分辨率。MetalFX 为时域升频，“原生抗锯齿”以 1:1 渲染。
 - 支持原生宿主的安装包中 Metal 优化区共 35 项，默认 **22 项开启、13 项可选实验关闭**；不支持时为 34 项、21 项开启。已有的明确选择会保留。
   游戏物体速度图和实验性遮挡剔除分别有独立开关。
@@ -123,7 +123,7 @@ mkdir "$GAME_MERGED" && \
 
 ## 实验性联网接入
 
-0.2.64 启动器提供默认关闭的可选“联网”区，通过独立 bbnet 模块在 Metal 后端接入 The Hunter’s Dream。
+0.2.65 启动器提供默认关闭的可选“联网”区，通过独立 bbnet 模块在 Metal 后端接入 The Hunter’s Dream。
 隔离客户端已验证网站设备授权、游戏服务器公告和圣杯地牢“搜索 → 加入”；留言已完成游戏内
 写入、列表查看和删除，尚未由第二客户端确认送达。按铭文直接搜索、合作和入侵尚未验证。
 正式版联网、离线共用正常存档。进入联网前归档旧快速存档，并从当前正常存档建立新检查点。F2 在两种模式均可保存，F3 始终离线恢复，直到主动重新开启联网。存档管理区分当前正常存档、活动快速存档与历史备份，支持独立备份和校验导出；配对码可点击复制，联网服务固定为 The Hunter’s Dream。QA 存档只用于开发，永远不参与正式版迁移。自动历史按 3／3／5 保留，手动及标记保留的备份不清理。可选 iCloud Drive 只同步最新正常存档，冲突由用户选择；见[存档与同步说明](docs/USER_GUIDE.zh-CN.md#存档管理)。详见[联网说明](docs/ONLINE.md)。
@@ -145,7 +145,7 @@ mkdir "$GAME_MERGED" && \
 
 - [源码、固定依赖与构建方法](docs/release/SOURCE.md)
 - [完整分支工作与第三方署名](docs/THIRD_PARTY_CHANGES.md)
-- [0.2.64 变更](docs/release/0.2.64.md) · [反馈问题](https://github.com/WiredThings/blood-echoes/issues)
+- [0.2.65 变更](docs/release/0.2.65.md) · [反馈问题](https://github.com/WiredThings/blood-echoes/issues)
 
 感谢 **DiAvisoo、bmy/bbport-mac、deadinside28、shadPS4、Huax-1839、IFreemz、Awakenchan、
 Wooloomooloo2／Mark Hall** 及各依赖组件贡献者。

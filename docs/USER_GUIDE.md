@@ -1,10 +1,10 @@
-# Blood Echoes 0.2.64 user guide
+# Blood Echoes 0.2.65 user guide
 
 [简体中文](USER_GUIDE.zh-CN.md) · [Project](../README.md)
 
 ## Install and play
 
-**0.2.64 requires Apple Silicon and macOS 27 or later.** The default FEX runtime translates game code on your Mac. The launcher, CPU host and separate Metal renderer run as ARM64 processes without Rosetta. For macOS 26, keep [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) and its Rosetta setup.
+**0.2.65 requires Apple Silicon and macOS 27 or later.** The default FEX runtime translates game code on your Mac. The launcher, CPU host and separate Metal renderer run as ARM64 processes without Rosetta. For macOS 26, keep [0.2.51](https://github.com/WiredThings/blood-echoes/releases/tag/v0.2.51) and its Rosetta setup.
 
 Provide your own decrypted game folder with update **1.09** merged. The ZIP includes Python and the runtime libraries. Install the Metal Toolchain in Xcode for local Metal compilation. The optional bbcpu backend in the ZIP expects a full Xcode installation at `/Applications/Xcode.app`. Start with FEX.
 
@@ -30,7 +30,7 @@ A green game-folder check confirms recognized metadata; it does not validate eve
 1. Select **Game folder** and wait for its check.
 2. Choose launcher/game language, output resolution and fullscreen mode.
 3. Press **Play** (⌘R). **Stop** (⌘.) stops the game.
-4. Use **Advanced** for backend, upscaling, effects, FPS, optimization controls, mods and patches.
+4. Use **Common** for frequent controls and **Settings** for graphics, Metal, language, online play and hotkeys. Open **Manage** for game files, saves, mods and diagnostics.
 
 Preparation files go to the app's data directory. First use and new scenes can compile shaders
 or pipelines and load assets, causing longer startup or short stalls. This release has no
@@ -96,7 +96,7 @@ community retranslation, not the official localization shipped with Asian editio
 ## Rendering, resolution and effects
 
 **Display → Resolution** sets the output size. A new profile uses 1920×1080, with upscaling off;
-existing settings are retained. **Advanced → Upscaler → Preset** changes the internal MetalFX
+existing settings are retained. **Settings → Graphics → Upscaler → Preset** changes the internal MetalFX
 scene size. The displayed **Scene render resolution** is the effective size, including rounding.
 
 MetalFX uses temporal upscaling. At 1920×1080 output:
@@ -151,8 +151,7 @@ Unlocked uses a variable-timestep patch; 60/90 use fixed-timestep patches.
 
 The identical Metal library reuse option is experimental and OFF by default. It avoids duplicate library builds; scene-entry and FPS benefit are unconfirmed. Tessellation layout and per-module pipeline-key correctness checks are always enabled.
 
-**Advanced → Metal optimizations** exposes up to 36 controls: **22 ON by default** with the native host (otherwise 21), **14 optional
-experiments OFF**. Saved explicit values override defaults. Hover for technical details.
+**Settings → Metal** offers 38 controls with native host support and 37 otherwise. The defaults enable 24 or 23 respectively and leave 14 experiments off. Saved explicit values override defaults. Hover for technical details.
 
 - **Verified**: adopted after the documented checks/measurements.
 - **Experimental**: individual gameplay benefit or broader coverage remains uncertain, including
@@ -183,7 +182,7 @@ and [measurement limits](THIRD_PARTY_CHANGES.md#measurements-and-limits).
 
 ## Save Manager
 
-Open **Save & load → Save Manager**. **Current saves** shows the live normal save folder (file count, size and modification time) and the active quick checkpoint for each title. **Save history** separately lists archived backups, older checkpoints and the automatic backups made before F3 restores. Opening or refreshing reads metadata only; it does not create a checkpoint or change the active pointer. Folder browsing remains available during play; close the game before backup, export, import or restore.
+Open **Common → Save Manager**. **Current saves** shows the live normal save folder (file count, size and modification time) and the active quick checkpoint for each title. **Save history** separately lists archived backups, older checkpoints and the automatic backups made before F3 restores. Opening or refreshing reads metadata only; it does not create a checkpoint or change the active pointer. Folder browsing remains available during play; close the game before backup, export, import or restore.
 
 - **Open folder**, **Back up** and **Export…** are available for current normal saves and individual checkpoints. **Back up all saves** archives both complete trees. Backups appear under **Save history** and are never automatically pruned.
 - Normal-save exports contain a `savedata` folder with the complete directory structure, including `SPRJ0005.sce_sys`. Choose this `savedata` folder when importing. Import adds a verified backup; it does not replace live saves until you explicitly restore it.
@@ -199,6 +198,8 @@ Backups live in `optimized-launcher/save-backups/<save-folder-id>`. The default 
 After the game closes, keep 3 previous checkpoints and 3 pre-F3 copies per title, plus 5 automatic archives. Current normal saves, active checkpoints, manual/imported/migrated/conflict backups and entries marked **Keep** are protected. A pinned checkpoint also pins an archive that contains it. Unpin that archive explicitly to return it to retention. The history page offers **Clean up now**. Fully equivalent automatic archives reuse a verified copy, ignoring incidental checkpoint IDs and timestamps. Pending restore transactions, invalid pointers or failed verification stop cleanup and preserve history.
 
 In **Current saves → iCloud Drive save sync**, enable **Sync normal saves**. The launcher automatically uses **iCloud Drive/Blood Echoes Saves**; on another Mac using the same Apple account, enable the same switch. There is no folder picker or custom sync path. Sync is opt-in and requires macOS iCloud Drive; it does not require a developer CloudKit account. Only complete latest normal `savedata` is included. Quick checkpoints, backups, game assets, settings, shader caches and account credentials remain local. Each device that publishes progress owns one latest package; there is no cloud quicksave history.
+
+After two minutes the launcher stops waiting for iCloud and allows local play. Late results cannot overwrite active saves. If upload is unconfirmed, retry in Save Manager before switching Macs.
 
 Sync runs on launcher opening, before play and after the game exits. If quitting the launcher also stops the game, the next opening catches up. There is no sync I/O during gameplay. Incomplete downloads, offline availability and file conflicts preserve local progress and do not prevent local play. A successful filesystem write is reported as handed to macOS for uploading, not as confirmed cross-device delivery.
 
@@ -246,7 +247,7 @@ or Ultrawide restores those previous files, including any pre-existing UI mods. 
 before changing it. Backups are kept under `optimized-launcher/ui-mod-backups` and are not released.
 Unlike the runtime language patch, installing a UI fix intentionally changes managed game files.
 
-Use **Advanced → Mods** for your own mods; later entries win file conflicts. **Third-party patches**
+Use **Manage → Mods & patches** for your own mods; later entries win file conflicts. **Third-party patches**
 loads compatible shadPS4-format 01.09 patches. Resolution is managed by Display, and selecting
 Metal game velocity rejects known external writes that disable its producer. The distributed XML
 retains author metadata; entries present in it are not necessarily enabled or tested on this Mac.
@@ -269,7 +270,7 @@ World Warper and the private route/travel testing toolchain are excluded from th
 | Last game log | `…/optimized-launcher/out/last-run.log` |
 
 Launcher preferences use the `io.github.bbport.optimized` macOS preference domain. A custom
-save folder under Advanced overrides the default save root. For an isolated trial, copy your
+save folder under **Manage → Saves** overrides the default save root. For an isolated trial, copy your
 save folder and select the copy. Do not use app deletion or shader-cache deletion to reset saves.
 
 ## Troubleshooting and reporting
@@ -284,7 +285,7 @@ save folder and select the copy. Do not use app deletion or shader-cache deletio
 | Slowdown after GPU profiling | Turn GPU timing/frame statistics off for normal play; detailed timing can lower FPS |
 | High memory / crackling / crash | Exit before launching a second copy; retain the log and report scene/session details. Crackling and long-session behavior are not claimed fixed |
 | Source-folder warning in a complete app | In launcher Settings choose the built-in engine; if files are missing, re-extract the complete public ZIP |
-| Help opens an older upstream page | Update to 0.2.64; its Help and About links target this fork, with a Chinese guide for Chinese launcher languages |
+| Help opens an older upstream page | Update to 0.2.65; its Help and About links target this fork, with a Chinese guide for Chinese launcher languages |
 
 Report to [this fork's Issues](https://github.com/WiredThings/blood-echoes/issues), including
 app version, Mac/RAM, macOS, backend, output and scene resolution/preset, effects, scene/location,
@@ -292,7 +293,7 @@ and a short relevant log excerpt. Remove private paths where appropriate. Do not
 files or saves. Public packages omit local benchmark/analyzer tools; runtime diagnostics are optional.
 
 For source work, use [SOURCE.md](release/SOURCE.md), [build instructions](release/BUILD-ARM64.md)
-and [third-party provenance](THIRD_PARTY_CHANGES.md). The 0.2.64 release tag/source archive is an
+and [third-party provenance](THIRD_PARTY_CHANGES.md). The 0.2.65 release tag/source archive is an
 immutable build snapshot; current branch documentation can include later corrections.
 
 Blood Echoes was previously named Bloodborne Optimized. The app and repository names

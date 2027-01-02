@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 repo=$(pwd -P)
 work=${1:?pass an external working directory containing deps/prefix}
 work=$(cd "$work" && pwd -P)
-version=${2:-0.2.64}
+version=${2:-0.2.65}
 brew_root=$(brew --prefix)
 python_root=$(cd "$(brew --prefix python@3.11)" && pwd -P)
 py="$python_root/bin/python3.11"

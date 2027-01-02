@@ -1,4 +1,4 @@
-> **0.2.64 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](../../docs/release/BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
+> **0.2.65 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](../../docs/release/BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
 
 > 2026-11-03 交接入口：[HANDOFF-2026-11-03.zh-CN.md](HANDOFF-2026-11-03.zh-CN.md)。包含实际安装身份、CPU/GPU复用规则与残余过粗依赖、最新集中验收及历史QA清理清单。以下按日期保留过程记录；与最新交接冲突的“进行中/未安装”表述属于历史状态。整个项目及5秒启动目标未完成；不发Release。
 

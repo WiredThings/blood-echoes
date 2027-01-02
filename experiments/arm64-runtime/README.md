@@ -1,4 +1,4 @@
-> **0.2.64 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](../../docs/release/BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
+> **0.2.65 · Apple Silicon / macOS 27+** — [Build from source / 源码构建](../../docs/release/BUILD-ARM64.md). The material below is historical. 以下为历史记录，当前版本请使用 ARM64 构建指南。
 
 # Isolated ARM64 runtime development snapshot
 
