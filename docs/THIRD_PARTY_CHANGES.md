@@ -2,6 +2,8 @@
 
 # Branch changes and third-party provenance
 
+For the ARM64 source inventory see [Metal build sources](../experiments/arm64-runtime/vendor/METAL-BUILD-SOURCES.md) and the [upstream port notes](../experiments/arm64-runtime/docs/upstream-refresh-20270101.zh-CN.md).
+
 [English overview](../README.md) · [中文概览](../README.zh-CN.md) · [使用指南](USER_GUIDE.zh-CN.md)
 
 Scope: the public **WiredThings Blood Echoes 0.2.49** release, compared with the optimized upstream

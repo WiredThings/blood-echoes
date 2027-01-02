@@ -11,15 +11,19 @@ git clone --depth 1 --branch optimized https://github.com/WiredThings/blood-echo
 cd blood-echoes
 ```
 
-The default branch above tracks current source. For a published version replace `optimized` with its Git tag, for example `v0.2.64`. Use the build guide from that revision.
+The default branch above tracks current source. For a published version replace `optimized` with its Git tag, for example `v0.2.65`. Use the build guide from that revision.
 
-以上命令获取默认分支。要复现已发布的版本，请将 `optimized` 换成发布标签（如 `v0.2.64`），再按该版本自带的构建指南操作。
+以上命令获取默认分支。要复现已发布的版本，请将 `optimized` 换成发布标签（如 `v0.2.65`），再按该版本自带的构建指南操作。
 
-Alternatively, extract the verified **Blood-Echoes-0.2.65-source.tar.gz** release asset and enter its directory. Keep `SOURCE-MANIFEST.json` with the sources. A Git build requires a clean working tree. Use a short local path without spaces. Legacy submodules are unused by this build. No existing application, QA directory, game, login, shader library or save data is needed.
+Alternatively, extract the verified **Blood-Echoes-0.2.65-source.tar.gz** release asset and enter its directory. Keep `SOURCE-MANIFEST.json` with the sources. A Git build requires a clean working tree. Use a short local path without spaces. Keep the external build directory outside the source tree, including for an extracted archive. Legacy submodules are unused by this build. No existing application, QA directory, game, login, shader library or save data is needed.
 
-也可解压校验过的 Release 源码包并进入源码目录。保留根目录下的版本清单。Git 检出须保持干净。建议选择不含空格的本地短路径。ARM64 入口无需初始化旧版子模块，也不读取已安装应用、私有测试目录、游戏、账号、着色器缓存或存档。
+也可解压校验过的 Release 源码包并进入源码目录。保留根目录下的版本清单。Git 检出须保持干净。建议选择不含空格的本地短路径。编译目录须放在源码目录之外，解压的源码包也一样。ARM64 入口无需初始化旧版子模块，也不读取已安装应用、私有测试目录、游戏、账号、着色器缓存或存档。
 
 ## Build / 构建
+
+Use this ARM64 entry point for both source formats. The root `build.sh` and `tools/macos/build_from_source.sh` belong to other build paths.
+
+两种源码获取方式都使用下面的 ARM64 入口。根目录的 `build.sh` 和 `tools/macos/build_from_source.sh` 属于其他构建流程。
 
 ```sh
 xcodebuild -version

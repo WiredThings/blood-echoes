@@ -151,7 +151,7 @@ Unlocked uses a variable-timestep patch; 60/90 use fixed-timestep patches.
 
 The identical Metal library reuse option is experimental and OFF by default. It avoids duplicate library builds; scene-entry and FPS benefit are unconfirmed. Tessellation layout and per-module pipeline-key correctness checks are always enabled.
 
-**Settings → Metal** offers 38 controls with native host support and 37 otherwise. The defaults enable 24 or 23 respectively and leave 14 experiments off. Saved explicit values override defaults. Hover for technical details.
+**Settings → Metal** shows 37 controls in this ARM64 build. The native renderer is required, so its old switch is hidden. By default 23 controls are on and 14 experiments are off. Saved explicit values override defaults. Hover for technical details.
 
 - **Verified**: adopted after the documented checks/measurements.
 - **Experimental**: individual gameplay benefit or broader coverage remains uncertain, including

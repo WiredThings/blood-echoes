@@ -117,7 +117,7 @@ and [patch credits](docs/THIRD_PARTY_CHANGES.md#game-language-and-community-patc
 
 - **Resolution** is the output size. **Settings → Graphics → Upscaler → Preset** controls MetalFX input size;
   the launcher displays the actual scene-render resolution. MetalFX is temporal, and Native AA is 1:1.
-- Supported native-host packages have 36 Metal controls: **22 ON / 14 optional experiments OFF** (35 / 21 ON without the native host). Saved explicit
+- The ARM64 package shows 37 controls under **Settings → Metal**. By default 23 are on and 14 experiments are off. Saved explicit
   choices are retained. Object-motion vectors and experimental occlusion culling have separate controls.
 - The original five optional experiments are cross-chunk snapshot reuse, fragment-parameter specialization,
   compute-based small writes, relaxed math and binary pipeline-archive persistence. Their benefits

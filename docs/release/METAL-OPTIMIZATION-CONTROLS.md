@@ -1,5 +1,9 @@
 # Metal optimization controls
 
+For 0.2.65 see [Settings → Metal](../USER_GUIDE.md#metal-optimization-controls) or [中文使用指南](../USER_GUIDE.zh-CN.md#metal-优化开关). The ARM64 package hides the legacy host switch and includes recent staging reuse. The measurements and option counts below refer to earlier releases.
+
+## Historical controls
+
 The 0.2.50 launcher exposes up to 35 runtime controls under **Advanced → Metal optimizations**, in English,
 Simplified Chinese and Traditional Chinese. The displayed badges are **Verified**,
 **Experimental**, **Adopted bundle**, and **Higher memory use**; stored/source keys may retain
