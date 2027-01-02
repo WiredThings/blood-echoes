@@ -60,6 +60,15 @@ class StreamLifecycle(unittest.TestCase):
  def run_native(self,native):
   with patch('ctypes.CDLL',side_effect=native.library),patch.object(journal.sys,'platform','darwin'),patch('time.monotonic',side_effect=itertools.count(0,.25)):
    return journal._native(self.roots,None)
+ def test_long_replay_can_finish_but_still_requires_every_history(self):
+  previous=self.run_native(Native())
+  for missing in (None,2):
+   n=Native();n.missing_history=missing
+   with patch('ctypes.CDLL',side_effect=n.library),patch.object(journal.sys,'platform','darwin'),patch('time.monotonic',side_effect=itertools.count(0,1.25)):
+    if missing:
+     with self.assertRaisesRegex(ValueError,'history incomplete'):journal._native(self.roots,previous)
+    else:self.assertTrue(journal._native(self.roots,previous)['complete'])
+   self.assert_released(n)
  def assert_released(self,native):
   for stream,row in native.streams.items():
    self.assertEqual(native.log.count(('Stop',stream)),int(row['started']))

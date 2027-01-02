@@ -76,6 +76,9 @@ REVIEWED_ENTRY_SCHEDULE_ALIASES={
 # histories remain required, including distinct overlapping old event IDs.
 # The lossless envelope expands decoded capacity, not the wire/hint budget.
 REVIEWED_JOURNAL_SCHEDULE_ALIASES={
+    # Longer timeout for FullHistory only. Same stream flags, flush and events.
+    'c7eb7b15a715cfc9c628210666e0983b02bb5f2e499e5adf71c106951b4c1f09':
+    'fcef1d291f22e76039a3811cccfbc51584f12eee48151451ae8d59f2168071ea',
     # Optional closing cursor for code receipts only. Same native query and overlap.
     'f9ea758d7bb39084a128578d603304bf5527c0f4856891039baa1763f6676fd2':
     'fcef1d291f22e76039a3811cccfbc51584f12eee48151451ae8d59f2168071ea',
@@ -1717,6 +1720,12 @@ class _RecoveryPaths(set):
         self.pins={}
 
 
+def _verified_generation(context,check):
+    generation=Path(context['generation'])
+    return (read_ready(generation,context['identity']) is not None
+            and file_sha(generation/'READY.json',check)[0]==context['ready_sha256'])
+
+
 def _same_recovery_roots(previous,current):
     """Only full inventory recovery can cross a change of FSEvents UUID.
 
@@ -1989,11 +1998,21 @@ def _products_current_rows(products,context,check,diagnostic=None,snapshot_histo
         for pin in old['pins'].values():
             if pin[0]in mounts and mounts[pin[0]]!=pin[-1]:return False
             mounts[pin[0]]=pin[-1]
+        cloned=False
         for event in event_rows(current):
             if json.dumps(event,separators=(',',':'))in known:continue
             relative=Path(event[3].lstrip('/'))
             if '..'in relative.parts or event[0]not in mounts:return False
-            paths.add(Path(mounts[event[0]])/relative)
+            path=Path(mounts[event[0]])/relative
+            # APFS also marks the source directory of a clone. Only accept
+            # ItemIsDir | ItemCloned alone, with the entire generation verified.
+            if path==generation and event[2]==0x420000:
+                cloned=True
+            else:paths.add(path)
+        if cloned:
+            at('static-clone-verification',generation)
+            if not _verified_generation(context,check):return False
+            if diagnostic is not None:diagnostic['static_clone_verified']=True
     else:
         at('history-recovery-inventory')
         if recovery_pass is None or not snapshot_proved or current.get('complete')is not True or not _same_recovery_roots(old.get('pins'),current.get('pins',{})):
@@ -2276,7 +2295,12 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
             saved.update(source=refreshed,_warm_source_refreshed=True)
             if diagnostic is not None:diagnostic['source_revalidated']=True
             return True
-        if source['scope']!=scope or not _optional_current(scope)or not unchanged(source['journal'],scope['roots']):
+        # A partial pass already has its own journal. Replaying the failed
+        # interval again can time out or switch paths halfway through recovery.
+        # Presence only requests full verification. prior_pages validates reuse.
+        pending=source_revalidate is not None and os.path.lexists(
+            _RecoveryPass(gpu,saved,document['sha256'],recovery_seconds).path)
+        if pending or source['scope']!=scope or not _optional_current(scope)or not unchanged(source['journal'],scope['roots']):
             if not recover_source():return None
         # A managed Play may leave inventory work to the idle owner. Never
         # synthesize a success receipt, publish F3, or advance the cursor here.
@@ -2294,13 +2318,7 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
                                   history_recovery_scan_paths=0,history_recovery_pages_checked=0)
             at('recovery-deferred')
             return True
-        if managed:
-            pending_pass=_RecoveryPass(gpu,saved,document['sha256'],recovery_seconds)
-            if os.path.lexists(pending_pass.path):
-                # Treat a checkpoint as a request to defer work, never as proof
-                # of valid artifacts. Runtime rechecks each source/build/library.
-                if query(products['roots'],saved['products']['journal']) is None and handoff_history():
-                    return None
+        if pending and handoff_history():return None
         at('product-history-and-bytes')
         product_checkpoint={};recoverable=set()if isinstance(saved['context'].get('required_manifest'),dict)else None
         delta = {'local': selected[0]} if prepare_library_delta is not None else None
@@ -2314,11 +2332,11 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
                 return _products_current(saved['products'],saved['context'],check,product_diagnostic,snapshot_history,
                     product_checkpoint,recoverable,library_delta=delta,pso_delta=pso,shared_inventory=inventory,
                     history_recovery=history_recovery,recovery_pass=recovery_pass)
-            accepted=current()
+            accepted=not pending and current()
             if not accepted and product_diagnostic.get('product_check')=='snapshot-history' and snapshot_history is None:
                 if not recover_source():return None
                 accepted=current()
-            if not accepted and product_diagnostic.get('product_check')=='journal-query':
+            if pending or (not accepted and product_diagnostic.get('product_check')=='journal-query'):
                 # Keep the failed stage even when a subsequent query has
                 # changed product_check. Never log paths, tokens or exception text.
                 def recovery_miss(reason):
@@ -2334,8 +2352,7 @@ def prepared_warm(*,bound,environment,gpu,check=lambda:None,tool_check=registere
                 if fresh is None:return recovery_miss('fresh-journal-unavailable')
                 if not _same_recovery_roots(saved['products']['journal'].get('pins'),fresh.get('pins',{})):
                     return recovery_miss('product-roots-changed')
-                context=saved['context'];generation=Path(context['generation'])
-                if read_ready(generation,context['identity']) is None or file_sha(generation/'READY.json',check)[0]!=context['ready_sha256']:
+                if not _verified_generation(saved['context'],check):
                     return recovery_miss('static-generation-changed')
                 pages=_RecoveryPass(gpu,saved,document['sha256'],recovery_seconds)
                 if not current(fresh,pages):

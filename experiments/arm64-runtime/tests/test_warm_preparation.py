@@ -436,6 +436,30 @@ class Warm(unittest.TestCase):
   current=dict(schema=1,unchanged=False,events=[[1,i+1,0,str(p).lstrip('/')]for i,p in enumerate(paths)])
   products=dict(scope=scope,files=files,journal=old);products.update(overrides)
   return products,current
+ def test_clone_only_static_root_verifies_contents_and_fence(self):
+  root=self.f.generation
+  products,current=self.product_events([root])
+  current['events'][0][2]=0x420000
+  def verify(fence=True):
+   with patch.object(journal,'query',return_value=current),patch.object(journal,'unchanged',return_value=fence):
+    return quick._products_current(products,self.f.context,lambda:None)
+  self.assertTrue(verify())
+  self.assertFalse(verify(False))
+  current['events'][0][2]|=0x1000
+  self.assertFalse(verify())
+  current['events'][0][2]=0x420000
+  current['events'].append([1,2,0x20000,str(root).lstrip('/')])
+  self.assertFalse(verify())
+  current['events'].pop()
+  current['events'].append([1,3,0x410000,str(root/'catalog.json').lstrip('/')])
+  self.assertFalse(verify())
+  current['events'].pop()
+  receipt=root/'READY.json';original=receipt.read_bytes()
+  receipt.write_bytes(original+b' ')
+  self.assertFalse(verify())
+  receipt.write_bytes(original)
+  file=root/'catalog.json';file.write_bytes(b'X'+file.read_bytes()[1:])
+  with self.assertRaisesRegex(ValueError,'metadata changed'):verify()
  def test_byte_identical_atomic_republication_can_reuse_without_full_inventory(self):
   p=self.cache/'pso.bin';products,current=self.product_events([p]);temporary=p.with_suffix('.new');temporary.write_bytes(p.read_bytes());os.replace(temporary,p)
   with patch.object(journal,'query',return_value=current),patch.object(journal,'unchanged',return_value=True),patch.object(quick,'_inventory',side_effect=AssertionError('whole cache traversal')):
@@ -1232,6 +1256,16 @@ class Warm(unittest.TestCase):
   self.assertIsNotNone(self.load(foreground=True,recovery_local=local))
   self.assertFalse(local)
 
+ def test_resume_does_not_replay_original_expired_interval(self):
+  path,before,progress=self.indexed_pass()
+  original=journal.query;d={}
+  def query(roots,previous=None,**kw):
+   if previous and previous.get('cursor')==1:raise AssertionError('replayed expired journal')
+   return original(roots,previous,**kw)
+  with patch.object(journal,'query',side_effect=query):
+   self.assertIsNotNone(self.load(source_revalidate=self.recovered_source,diagnostic=d),d)
+  self.assertEqual(d['history_recovery_pages_reused'],2)
+  self.assertTrue(d['product_history_recovered'])
  def test_indexed_resume_finishes_only_after_full_namespace_audit(self):
   path,before,progress=self.indexed_pass()
   with patch.object(quick,'_recovery_paths',wraps=quick._recovery_paths) as scan:

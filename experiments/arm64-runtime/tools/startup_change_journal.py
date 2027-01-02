@@ -9,6 +9,9 @@ import base64,hashlib,json,os,stat,subprocess,sys,zlib
 # Do not churn an atomic receipt for the handful of volume-wide event IDs
 # consumed by two back-to-back validations. This only gates persistence.
 CODE_REFRESH_DISTANCE=65536
+# Existing checkpoints may need several seconds of FullHistory replay.
+# Leave room for process startup, synchronous flush and cleanup.
+REPLAY_SECONDS=6
 MAX_ROOTS=16
 MAX_EVENTS=100000
 MAX_MESSAGE=1024*1024
@@ -70,7 +73,7 @@ def query(roots,previous=None,*,code_roots=False):
         if len(request)>MAX_MESSAGE:return None
         env={k:v for k,v in os.environ.items()if not k.startswith(('BB_','DYLD_'))}
         result=subprocess.run([sys.executable,'-B',str(Path(__file__).resolve()),'--native-query'],
-            input=request,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,env=env)
+            input=request,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=(REPLAY_SECONDS+3 if previous is not None else 5),env=env)
         if result.returncode or len(result.stdout)>MAX_MESSAGE:return None
         value=json.loads(result.stdout)
         if type(value.get('schema'))is not int or value['schema']not in(1,2)or value.get('complete')is not True or value.get('code_roots',False)is not code_roots:return None
@@ -212,7 +215,7 @@ def _native(roots,previous,*,code_roots=False):
             fs.FSEventStreamScheduleWithRunLoop(stream,cf.CFRunLoopGetCurrent(),mode)
             state['started']=bool(fs.FSEventStreamStart(stream))
             if not state['started']:raise ValueError('journal stream refused')
-        deadline=time.monotonic()+2
+        deadline=time.monotonic()+(REPLAY_SECONDS if previous is not None else 2)
         while not all(state['history']for state in streams)and time.monotonic()<deadline:
             if unsafe:raise ValueError('journal continuity unavailable')
             cf.CFRunLoopRunInMode(mode,.02,True)
